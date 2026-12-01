@@ -25,14 +25,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import hmac
 import logging
 import os
 import stat
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from agent.handlers.args import inteiro
 from shared.config import AgentConfig
@@ -79,6 +81,23 @@ class FileHandlers:
         """
         self.raiz = Path(raiz).resolve() if raiz else None
         self.max_entradas = max_entradas
+        # destinos com um bloco de PUT sendo gravado agora (região crítica)
+        self._destinos_em_uso: set[str] = set()
+        self._lock_destinos = threading.Lock()
+
+    @contextlib.contextmanager
+    def _reservar(self, destino: Path) -> Iterator[None]:
+        """Impede que dois PUT gravem ao mesmo tempo no mesmo `.parte`: o segundo é recusado."""
+        chave = os.path.normcase(destino)  # no Windows, maiúsculas não distinguem arquivos
+        with self._lock_destinos:
+            if chave in self._destinos_em_uso:
+                raise ValueError(f"já há um PUT em andamento para {destino.name}")
+            self._destinos_em_uso.add(chave)
+        try:
+            yield
+        finally:
+            with self._lock_destinos:
+                self._destinos_em_uso.discard(chave)
 
     @classmethod
     def de_config(cls, config: AgentConfig) -> FileHandlers:
@@ -242,6 +261,14 @@ class FileHandlers:
         """
         args = msg.get("args") or {}
         destino = self._resolver(args.get("caminho"))
+        with self._reservar(destino):
+            return self._gravar_bloco(destino, args)
+
+    def _gravar_bloco(self, destino: Path, args: dict[str, Any]) -> dict[str, Any]:
+        """Valida e grava um bloco do PUT; no último, confere o SHA-256 e publica o arquivo.
+
+        Só é chamada com o destino reservado.
+        """
         offset = inteiro(args, "offset", 0, minimo=0)
         sobrescrever = args.get("sobrescrever", False) is True
         final = args.get("final", False) is True

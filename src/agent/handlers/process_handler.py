@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -81,6 +82,9 @@ class ProcessHandlers:
         """
         self.intervalo_cpu = intervalo_cpu
         self.espera = espera
+        # O psutil reaproveita os mesmos objetos Process entre listagens, e a amostra de CPU
+        # fica neles: dois PS simultâneos estragariam a medida um do outro (região crítica).
+        self._lock_ps = threading.Lock()
 
     def registrar(self, handlers: dict[str, Any]) -> None:
         """Registra PS e KILL no dicionário de tratadores do servidor."""
@@ -122,13 +126,14 @@ class ProcessHandlers:
         limite = inteiro(args, "limite", LIMITE_PADRAO, minimo=1, maximo=LIMITE_MAX)
 
         encontrados = []
-        for processo in self._amostrar():
-            try:
-                descricao = _descrever(processo)
-            except psutil.NoSuchProcess:
-                continue
-            if _combina(descricao, filtro.casefold()):
-                encontrados.append(descricao)
+        with self._lock_ps:
+            for processo in self._amostrar():
+                try:
+                    descricao = _descrever(processo)
+                except psutil.NoSuchProcess:
+                    continue
+                if _combina(descricao, filtro.casefold()):
+                    encontrados.append(descricao)
         encontrados.sort(key=lambda p: (-(p["cpu_percentual"] or 0.0), p["pid"]))
         return {
             "processos": encontrados[:limite],
