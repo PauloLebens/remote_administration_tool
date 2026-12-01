@@ -72,6 +72,10 @@ class PsTests(ProcessoCase):
         self.assertGreater(eu["memoria_rss"], 0)
         self.assertEqual(eu["ppid"], os.getppid())
         self.assertRegex(eu["criado_em"], r"^\d{4}-\d\d-\d\dT")
+        if os.name == "nt":  # no Windows o estado não é consultado (ver _descrever)
+            self.assertIsNone(eu["estado"])
+        else:
+            self.assertIsNotNone(eu["estado"])
 
     def test_ordena_por_uso_de_cpu_decrescente(self):
         usos = [p["cpu_percentual"] or 0.0 for p in self.ps()["processos"]]

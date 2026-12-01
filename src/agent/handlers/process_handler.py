@@ -50,19 +50,36 @@ def _ler(consulta: Callable[[], Any]) -> Any:
         return None
 
 
-def _descrever(processo: psutil.Process) -> dict[str, Any]:
-    """Os campos de um processo no formato do protocolo."""
+def _pais() -> dict[int, int] | None:
+    """No Windows, o PID do pai de todos os processos, lido de uma vez; nos outros, None.
+
+    Lá, cada chamada a Process.ppid() relê a lista inteira de processos: com centenas deles,
+    o PS passava do prazo do controlador. A função usada é interna do psutil; se uma versão
+    futura a remover, volta-se à consulta de um processo por vez.
+    """
+    if os.name != "nt":
+        return None
+    mapa = getattr(psutil._psplatform, "ppid_map", None)
+    return None if mapa is None else mapa()
+
+
+def _descrever(processo: psutil.Process, pais: dict[int, int] | None = None) -> dict[str, Any]:
+    """Os campos de um processo no formato do protocolo.
+
+    `estado` vem como null no Windows: ele só distingue "em execução" de "suspenso", e cada
+    consulta percorre todos os processos do sistema, o que também atrasava muito o PS.
+    """
     with processo.oneshot():  # lê tudo de uma vez: menos chamadas de sistema
         memoria = _ler(processo.memory_info)
         criado = _ler(processo.create_time)
         return {
             "pid": processo.pid,
-            "ppid": _ler(processo.ppid),
+            "ppid": _ler(processo.ppid) if pais is None else pais.get(processo.pid),
             "nome": _ler(processo.name),
             "usuario": _ler(processo.username),
             "cpu_percentual": _ler(lambda: processo.cpu_percent(None)),
             "memoria_rss": None if memoria is None else memoria.rss,
-            "estado": _ler(processo.status),
+            "estado": None if os.name == "nt" else _ler(processo.status),
             "criado_em": None if criado is None
             else datetime.fromtimestamp(criado, timezone.utc).isoformat(),
         }
@@ -127,9 +144,11 @@ class ProcessHandlers:
 
         encontrados = []
         with self._lock_ps:
-            for processo in self._amostrar():
+            processos = self._amostrar()
+            pais = _pais()
+            for processo in processos:
                 try:
-                    descricao = _descrever(processo)
+                    descricao = _descrever(processo, pais)
                 except psutil.NoSuchProcess:
                     continue
                 if _combina(descricao, filtro.casefold()):
