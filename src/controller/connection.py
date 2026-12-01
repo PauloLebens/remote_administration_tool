@@ -37,6 +37,10 @@ class AuthError(ConnectionError):
     """O agente recusou as credenciais ou não seguiu o handshake."""
 
 
+class AgenteOcupado(ConnectionError):
+    """O agente já atende outro controlador e recusou a conexão antes do desafio."""
+
+
 class Connection:
     """Sessão do controlador com um agente: conecta, autentica e mantém duas threads
     (leitura e escrita) ligadas por filas.
@@ -83,8 +87,8 @@ class Connection:
         return self._sock is not None and not self._closed.is_set()
 
     def connect(self, timeout: float | None = None) -> None:
-        """Conecta e autentica (levanta OSError ou AuthError se falhar) e inicia as threads.
-        Sem `timeout`, vale `timeout_conexao` da configuração."""
+        """Conecta e autentica (levanta OSError, AuthError ou AgenteOcupado se falhar) e inicia
+        as threads. Sem `timeout`, vale `timeout_conexao` da configuração."""
         timeout = self.config.timeout_conexao if timeout is None else timeout
         self.log.info("conectando a %s:%d", self.host, self.port)
         sock = socket.create_connection((self.host, self.port), timeout=timeout)
@@ -128,6 +132,14 @@ class Connection:
         """Handshake síncrono, antes de existirem as threads (ver shared/auth.py)."""
         try:
             desafio = recv_msg(sock)
+            if (
+                isinstance(desafio, dict)
+                and desafio.get("tipo") == Tipo.EVENTO
+                and desafio.get("acao") == Acao.BYE
+            ):
+                motivo = (desafio.get("args") or {}).get("motivo", "sem motivo informado")
+                self.log.error("conexão recusada pelo agente: %s", motivo)
+                raise AgenteOcupado(f"conexão recusada pelo agente: {motivo}")
             if (
                 not desafio
                 or desafio.get("tipo") != Tipo.EVENTO
