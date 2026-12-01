@@ -10,7 +10,9 @@
     "exec_timeout_padrao": 30.0,
     "exec_timeout_max": 300.0,
     "exec_saida_max": 1048576,
-    "ls_max_entradas": 5000
+    "ls_max_entradas": 5000,
+    "workers_sessao": 4,
+    "fila_max": 64
   },
   "controlador": {
     "host": "127.0.0.1",
