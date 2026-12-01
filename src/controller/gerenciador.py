@@ -73,13 +73,14 @@ class Gerenciador:
     def __init__(
         self,
         *,
-        secret: str,
         verificador: Verificador,
+        secret: str | None = None,
         config: ControllerConfig | None = None,
         log: logging.Logger | None = None,
     ) -> None:
-        """`secret` é o segredo compartilhado do laboratório e `verificador` decide em que
-        identidade confiar (por `host:porta`). Nenhuma conexão é aberta aqui.
+        """`secret` é o segredo compartilhado do laboratório (pode faltar se cada `conectar`
+        informar o seu) e `verificador` decide em que identidade confiar (por `host:porta`).
+        Nenhuma conexão é aberta aqui.
         """
         self._secret = secret
         self._verificador = _VerificadorEmFila(verificador)
@@ -94,14 +95,24 @@ class Gerenciador:
 
     # --- conexões --------------------------------------------------------
 
-    def conectar(self, host: str, porta: int | None = None, nome: str | None = None) -> Agente:
+    def conectar(
+        self,
+        host: str,
+        porta: int | None = None,
+        nome: str | None = None,
+        segredo: str | None = None,
+    ) -> Agente:
         """Conecta e autentica um agente (sem `porta`, vale a da configuração).
 
         Sem `nome`, usa o hostname informado pelo agente; nome repetido ganha `-2`, `-3`.
-        Levanta ValueError se já houver conexão com esse endereço, e as exceções de
-        Connection.connect (todas subclasses de OSError) se a conexão falhar.
+        `segredo` substitui o do construtor. Levanta ValueError se já houver conexão com
+        esse endereço ou faltar o segredo, e as exceções de Connection.connect (todas
+        subclasses de OSError) se a conexão falhar.
         """
         porta = self.config.porta if porta is None else porta
+        segredo = segredo or self._secret
+        if not segredo:
+            raise ValueError("informe o segredo compartilhado")
         if nome is not None and (not nome or any(c.isspace() for c in nome)):
             raise ValueError("o nome do agente não pode ser vazio nem ter espaços")
         chave = (host.lower(), porta)
@@ -116,7 +127,7 @@ class Gerenciador:
             self._conectando.add(chave)
         try:
             conn = Connection(
-                host, porta, secret=self._secret, verificador=self._verificador,
+                host, porta, secret=segredo, verificador=self._verificador,
                 log=self.log, config=self.config,
             )
             try:
