@@ -1,7 +1,7 @@
 """CLI provisória do controlador (a interface PySide6 vem na Etapa 8).
 
 Comandos: ajuda | info | exec <cmd> | ls [caminho] | get <remoto> [local]
-          | put <local> [remoto] | echo <texto> | sair
+          | put <local> [remoto] | ps [filtro] | kill <pid> [forcar] | echo <texto> | sair
 """
 
 import argparse
@@ -11,7 +11,7 @@ import shlex
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from controller.confianca import AgentesConhecidos, IdentidadeRecusada, Verificador, VerificadorFixo
 from controller.connection import EVENTO_DESCONECTADO, AuthError, Connection
@@ -27,6 +27,8 @@ AJUDA = """\
   ls [caminho]               lista um diretório do agente
   get <remoto> [local]       baixa um arquivo do agente (verifica SHA-256)
   put <local> [remoto]       envia um arquivo ao agente (verifica SHA-256)
+  ps [filtro]                lista os processos do agente (* marca o próprio agente)
+  kill <pid> [forcar]        encerra um processo do agente (pede confirmação)
   mouse <x> <y>              move o cursor do agente (coordenadas absolutas)
   mouse rel <dx> <dy>        move o cursor em relação à posição atual
   click [esq|dir|meio] [duplo]  clica na posição atual do cursor
@@ -86,6 +88,61 @@ def formatar_ls(r: dict[str, Any]) -> str:
     return "\n".join(linhas)
 
 
+def formatar_ps(r: dict[str, Any]) -> str:
+    """Tabela legível do resultado do PS: PID, usuário, CPU, memória e nome.
+
+    O processo do próprio agente leva um `*`. Campos que o agente não pôde ler viram `?`.
+    """
+    if not r["processos"]:
+        return "nenhum processo encontrado"
+    linhas = [f"  {'PID':>7}  {'Usuário':<22}  {'CPU%':>6}  {'Memória':>9}  Nome"]
+    for p in r["processos"]:
+        marca = "*" if p["pid"] == r["pid_agente"] else " "
+        usuario = p["usuario"] or "?"
+        cpu = "?" if p["cpu_percentual"] is None else f"{p['cpu_percentual']:.1f}"
+        memoria = "?" if p["memoria_rss"] is None else _tamanho(p["memoria_rss"])
+        linhas.append(
+            f"{marca} {p['pid']:>7}  {usuario[-22:]:<22}  {cpu:>6}  {memoria:>9}  {p['nome'] or '?'}"
+        )
+    if r["truncado"]:
+        linhas.append(f"  … mostrando {len(r['processos'])} de {r['total']} processos (use um filtro)")
+    else:
+        linhas.append(f"  {r['total']} processo(s)")
+    return "\n".join(linhas)
+
+
+def _comando_kill(conn: Connection, resto: str, confirmar: Callable[[str], bool] | None) -> str:
+    """`kill <pid> [forcar]`: mostra qual processo é e só envia o KILL depois da confirmação.
+
+    O nome vem de um PS feito na hora, para o operador conferir o que vai encerrar. Sem
+    `confirmar` (quem chama não tem como perguntar) nada é enviado.
+    """
+    uso = "uso: kill <pid> [forcar]"
+    partes = resto.split()
+    forcar = len(partes) == 2 and partes[1].lower() in ("forcar", "forçar")
+    if len(partes) != 1 and not forcar:
+        return uso
+    try:
+        pid = int(partes[0])
+    except ValueError:
+        return uso
+
+    lista = _resultado(conn.request(Acao.PS, {"limite": 5000}))
+    alvo = next((p for p in lista["processos"] if p["pid"] == pid), None)
+    if alvo is None and not lista["truncado"]:
+        return f"nenhum processo com o PID {pid} no agente"
+    nome = (alvo or {}).get("nome") or "nome desconhecido"
+    acao = "Encerrar à força" if forcar else "Encerrar"
+    if confirmar is None or not confirmar(f"{acao} PID {pid} ({nome})?"):
+        return "cancelado: nada foi enviado"
+
+    r = _resultado(conn.request(Acao.KILL, {"pid": pid, "forcar": forcar}))
+    if r["encerrado"]:
+        return f"PID {r['pid']} ({r['nome']}) encerrado{' à força' if r['forcado'] else ''}"
+    dica = "" if r["forcado"] else f"; tente: kill {r['pid']} forcar"
+    return f"PID {r['pid']} ({r['nome']}) não terminou a tempo{dica}"
+
+
 def _comando_entrada(conn: Connection, cmd: str, resto: str) -> str:
     """Traduz os comandos de mouse e teclado da CLI em pedidos ao agente.
 
@@ -139,13 +196,18 @@ def _comando_entrada(conn: Connection, cmd: str, resto: str) -> str:
 
 
 def executar(
-    conn: Connection, linha: str, progresso=None, config: ControllerConfig | None = None
+    conn: Connection,
+    linha: str,
+    progresso=None,
+    config: ControllerConfig | None = None,
+    confirmar: Callable[[str], bool] | None = None,
 ) -> str:
     """Executa uma linha de comando do operador e devolve o texto a mostrar.
 
-    `config` define o timeout do `exec` e a pasta de destino padrão do `get`. Levanta
-    TransferError/TimeoutError/ConnectionError/OSError em caso de falha; quem chama
-    decide como exibir.
+    `config` define o timeout do `exec` e a pasta de destino padrão do `get`. `confirmar`
+    recebe uma pergunta e devolve True só se o operador concordar; sem ela o `kill` não é
+    enviado. Levanta TransferError/TimeoutError/ConnectionError/OSError em caso de falha;
+    quem chama decide como exibir.
     """
     config = config or ControllerConfig()
     partes = linha.strip().split(None, 1)
@@ -190,6 +252,11 @@ def executar(
             return f"baixado: {r['caminho']} ({_tamanho(r['tamanho'])}, sha256 {r['sha256'][:16]}… conferido)"
         r = upload(conn, args[0], args[1] if len(args) > 1 else Path(args[0]).name, progresso=progresso)
         return f"enviado: {r['caminho']} ({_tamanho(r['tamanho'])}, sha256 {r['sha256'][:16]}… conferido)"
+    if cmd == "ps":
+        args_ps = {"filtro": resto.strip()} if resto.strip() else {}
+        return formatar_ps(_resultado(conn.request(Acao.PS, args_ps)))
+    if cmd == "kill":
+        return _comando_kill(conn, resto, confirmar)
     if cmd in ("mouse", "click", "scroll", "digitar", "combo"):
         return _comando_entrada(conn, cmd, resto)
     return f"comando desconhecido: {cmd} (digite 'ajuda')"
@@ -207,6 +274,17 @@ def _perguntar_no_terminal(host: str, porta: int, fingerprint: str) -> bool:
     print("Confira se é IGUAL à que aparece na janela do agente. Se for diferente, não confie.")
     try:
         resposta = input("Confiar neste agente e salvar a impressão digital? [s/N] ")
+    except EOFError:
+        return False
+    return resposta.strip().lower() in ("s", "sim")
+
+
+def _confirmar_no_terminal(pergunta: str) -> bool:
+    """Pergunta antes de uma ação destrutiva. Só 's' ou 'sim' confirma; qualquer outra
+    resposta (ou Enter) cancela, e sem terminal a resposta é sempre 'não'.
+    """
+    try:
+        resposta = input(f"{pergunta} [s/N] ")
     except EOFError:
         return False
     return resposta.strip().lower() in ("s", "sim")
@@ -279,7 +357,7 @@ def run_controller(config: ControllerConfig) -> None:
             if done.is_set() or linha.strip().lower() == "sair":
                 break
             try:
-                saida = executar(conn, linha, progresso, config)
+                saida = executar(conn, linha, progresso, config, _confirmar_no_terminal)
                 if mostrou_progresso:  # termina a linha da barra de progresso
                     print(file=sys.stderr)
                     mostrou_progresso.clear()
