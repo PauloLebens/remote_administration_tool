@@ -1,11 +1,13 @@
 """CLI provisória do controlador (a interface PySide6 vem na Etapa 8).
 
 Comandos: ajuda | info | exec <cmd> | ls [caminho] | get <remoto> [local]
-          | put <local> [remoto] | ps [filtro] | kill <pid> [forcar] | echo <texto> | sair
+          | put <local> [remoto] | ps [filtro] | kill <pid> [forcar] | echo <texto>
+          | conectar | agentes | usar | desconectar | todos | sair
 """
 
 import argparse
 import json
+import logging
 import queue
 import shlex
 import sys
@@ -14,10 +16,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from controller.confianca import AgentesConhecidos, IdentidadeRecusada, Verificador, VerificadorFixo
-from controller.connection import EVENTO_DESCONECTADO, AuthError, Connection
+from controller.connection import EVENTO_DESCONECTADO, Connection
+from controller.gerenciador import CONECTADO, Agente, Gerenciador
 from controller.transfer import TransferError, download, upload
 from shared.auth import get_secret
-from shared.config import ConfigError, ControllerConfig
+from shared.config import ConfigError, ControllerConfig, separar_endereco
 from shared.log import setup_logging
 from shared.protocol import Acao, Status
 
@@ -36,7 +39,14 @@ AJUDA = """\
   digitar <texto>            digita o texto na máquina do agente
   combo <tecla> [tecla...]   pressiona teclas juntas (ex.: combo ctrl c)
   echo <texto>               teste de ida e volta
-  sair                       encerra"""
+
+Vários agentes (os comandos acima valem para o agente selecionado, mostrado no prompt):
+  conectar <host> [porta] [nome]  abre mais uma conexão
+  agentes                    lista os agentes (* marca o selecionado)
+  usar <nome>                seleciona outro agente
+  desconectar <nome>         fecha uma conexão
+  todos <comando>            roda info, exec <cmd> ou ps [filtro] em todos ao mesmo tempo
+  sair                       encerra todas as conexões"""
 
 
 def _tamanho(n: float) -> str:
@@ -108,6 +118,30 @@ def formatar_ps(r: dict[str, Any]) -> str:
         linhas.append(f"  … mostrando {len(r['processos'])} de {r['total']} processos (use um filtro)")
     else:
         linhas.append(f"  {r['total']} processo(s)")
+    return "\n".join(linhas)
+
+
+def formatar_exec(r: dict[str, Any]) -> str:
+    """Texto legível do resultado do EXEC: saída, erro padrão, código de saída e duração."""
+    saida = r["stdout"] + (f"[stderr]\n{r['stderr']}" if r["stderr"] else "")
+    notas = [f"código de saída: {r['codigo']}", f"{r['tempo_s']}s"]
+    if r["expirou"]:
+        notas.append("EXPIROU (comando encerrado)")
+    if r["truncado"]:
+        notas.append("saída truncada")
+    return f"{saida.rstrip()}\n({', '.join(notas)})"
+
+
+def formatar_agentes(agentes: list[Agente], selecionado: str | None) -> str:
+    """Lista dos agentes com endereço e estado; `*` marca o selecionado."""
+    if not agentes:
+        return "nenhum agente (use: conectar <host> [porta] [nome])"
+    largura = max(20, *(len(a.nome) for a in agentes))
+    linhas = [f"  {'Nome':<{largura}}  {'Endereço':<22}  Estado"]
+    for a in agentes:
+        marca = "*" if a.nome == selecionado else " "
+        motivo = f" ({a.ultimo_erro})" if a.estado != CONECTADO and a.ultimo_erro else ""
+        linhas.append(f"{marca} {a.nome:<{largura}}  {a.endereco:<22}  {a.estado}{motivo}")
     return "\n".join(linhas)
 
 
@@ -224,14 +258,9 @@ def executar(
     if cmd == "exec":
         if not resto:
             return "uso: exec <comando>"
-        r = _resultado(conn.request(Acao.EXEC, {"cmd": resto}, timeout=config.timeout_exec))
-        saida = r["stdout"] + (f"[stderr]\n{r['stderr']}" if r["stderr"] else "")
-        notas = [f"código de saída: {r['codigo']}", f"{r['tempo_s']}s"]
-        if r["expirou"]:
-            notas.append("EXPIROU (comando encerrado)")
-        if r["truncado"]:
-            notas.append("saída truncada")
-        return f"{saida.rstrip()}\n({', '.join(notas)})"
+        return formatar_exec(
+            _resultado(conn.request(Acao.EXEC, {"cmd": resto}, timeout=config.timeout_exec))
+        )
     if cmd == "ls":
         return formatar_ls(_resultado(conn.request(Acao.LS, {"caminho": resto.strip() or "."})))
     if cmd in ("get", "put"):
@@ -260,6 +289,143 @@ def executar(
     if cmd in ("mouse", "click", "scroll", "digitar", "combo"):
         return _comando_entrada(conn, cmd, resto)
     return f"comando desconhecido: {cmd} (digite 'ajuda')"
+
+
+class Console:
+    """Estado da CLI: qual agente está selecionado e os comandos sobre a lista de agentes.
+
+    Os comandos de um agente só (info, exec, ls...) vão para o selecionado, por `executar`.
+    """
+
+    def __init__(
+        self,
+        gerenciador: Gerenciador,
+        progresso=None,
+        confirmar: Callable[[str], bool] | None = None,
+        mostrar: Callable[[str], None] = print,
+    ) -> None:
+        """`confirmar` é a pergunta antes de ações destrutivas; `mostrar` exibe as respostas
+        que chegam antes do fim de um comando (as do `todos`).
+        """
+        self.gerenciador = gerenciador
+        self.progresso = progresso
+        self.confirmar = confirmar
+        self.mostrar = mostrar
+        self.selecionado: str | None = None
+
+    @property
+    def prompt(self) -> str:
+        """O prompt mostra o agente selecionado, para o operador saber onde vai mexer."""
+        return f"{self.selecionado or '(nenhum)'}> "
+
+    def conectar(self, host: str, porta: int | None = None, nome: str | None = None) -> Agente:
+        """Abre uma conexão. Ela vira a selecionada se não houver outra utilizável."""
+        agente = self.gerenciador.conectar(host, porta, nome)
+        atual = next((a for a in self.gerenciador.agentes() if a.nome == self.selecionado), None)
+        if atual is None or atual.estado != CONECTADO or atual.nome == agente.nome:
+            self.selecionado = agente.nome
+        return agente
+
+    def executar(self, linha: str) -> str:
+        """Executa uma linha do operador e devolve o texto a mostrar.
+
+        Levanta ValueError (nome ou estado do agente) e as mesmas exceções de `executar`.
+        """
+        partes = linha.strip().split(None, 1)
+        if not partes:
+            return ""
+        cmd, resto = partes[0].lower(), (partes[1].strip() if len(partes) > 1 else "")
+        if cmd == "ajuda":
+            return AJUDA
+        if cmd == "agentes":
+            return formatar_agentes(self.gerenciador.agentes(), self.selecionado)
+        if cmd == "conectar":
+            return self._comando_conectar(resto)
+        if cmd == "usar":
+            if not resto:
+                return "uso: usar <nome>"
+            agente = self.gerenciador.obter(resto)
+            self.selecionado = agente.nome
+            return f"agente selecionado: {agente.nome} ({agente.endereco}, {agente.estado})"
+        if cmd == "desconectar":
+            return self._comando_desconectar(resto)
+        if cmd == "todos":
+            return self._comando_todos(resto)
+
+        agente = self._atual()
+        confirmar = None
+        if self.confirmar is not None:  # a pergunta diz em qual máquina a ação vai acontecer
+            confirmar = lambda pergunta: self.confirmar(f"[{agente.nome}] {pergunta}")
+        return executar(agente.conn, linha, self.progresso, self.gerenciador.config, confirmar)
+
+    def _atual(self) -> Agente:
+        """O agente selecionado, se estiver conectado."""
+        if self.selecionado is None:
+            raise ValueError("nenhum agente selecionado (use 'conectar' ou 'usar <nome>')")
+        agente = self.gerenciador.obter(self.selecionado)
+        if agente.estado != CONECTADO:
+            raise ValueError(
+                f"{agente.nome} está desconectado ({agente.ultimo_erro}); "
+                "use 'usar <nome>' para outro ou 'conectar' para reconectar"
+            )
+        return agente
+
+    def _comando_conectar(self, resto: str) -> str:
+        """`conectar <host> [porta] [nome]`; o host também pode vir como `host:porta`."""
+        uso = "uso: conectar <host> [porta] [nome]"
+        partes = resto.split()
+        if not 1 <= len(partes) <= 3:
+            return uso
+        try:
+            host, porta = separar_endereco(partes[0], self.gerenciador.config.porta)
+        except ValueError as exc:
+            return f"{exc}\n{uso}"
+        extras = partes[1:]
+        if extras and extras[0].isdecimal():
+            porta = int(extras.pop(0))
+            if ":" in partes[0] or not 0 < porta <= 65535:
+                return uso
+        if len(extras) > 1:
+            return uso
+        agente = self.conectar(host, porta, extras[0] if extras else None)
+        return f"conectado: {agente.nome} ({agente.endereco})"
+
+    def _comando_desconectar(self, nome: str) -> str:
+        """`desconectar <nome>`; se era o selecionado, passa para outro conectado."""
+        if not nome:
+            return "uso: desconectar <nome>"
+        self.gerenciador.desconectar(nome)
+        if nome == self.selecionado:
+            self.selecionado = next(
+                (a.nome for a in self.gerenciador.agentes() if a.estado == CONECTADO), None
+            )
+        return f"desconectado: {nome}"
+
+    def _comando_todos(self, resto: str) -> str:
+        """`todos info | exec <cmd> | ps [filtro]`: mostra cada resposta assim que chega."""
+        partes = resto.split(None, 1)
+        cmd = partes[0].lower() if partes else ""
+        argumento = partes[1].strip() if len(partes) > 1 else ""
+        if cmd == "info" and not argumento:
+            acao, args, formatar = Acao.SYSINFO, {}, formatar_info
+        elif cmd == "exec" and argumento:
+            acao, args, formatar = Acao.EXEC, {"cmd": argumento}, formatar_exec
+        elif cmd == "ps":
+            acao, args, formatar = Acao.PS, {"filtro": argumento} if argumento else {}, formatar_ps
+        else:
+            return "uso: todos info | todos exec <comando> | todos ps [filtro]"
+
+        def ao_responder(nome: str, resposta: dict[str, Any]) -> None:
+            try:
+                texto = formatar(_resultado(resposta))
+            except TransferError as exc:
+                texto = f"erro: {exc}"
+            self.mostrar(f"== {nome} ==\n{texto}")
+
+        respostas = self.gerenciador.em_todos(acao, args, ao_responder=ao_responder)
+        if not respostas:
+            return "nenhum agente conectado"
+        return f"{len(respostas)} agente(s) responderam"
 
 
 def _perguntar_no_terminal(host: str, porta: int, fingerprint: str) -> bool:
@@ -299,47 +465,36 @@ def criar_verificador(config: ControllerConfig) -> Verificador:
     return AgentesConhecidos(config.arquivo_agentes_conhecidos, _perguntar_no_terminal)
 
 
+def _conectar_inicial(console: Console, config: ControllerConfig, log: logging.Logger) -> None:
+    """Conecta os agentes da configuração (`agentes`) ou, sem a lista, `host` e `porta`.
+
+    A falha de um não impede os outros.
+    """
+    enderecos = [separar_endereco(a, config.porta) for a in config.agentes]
+    for host, porta in enderecos or [(config.host, config.porta)]:
+        try:
+            agente = console.conectar(host, porta)
+        except IdentidadeRecusada as exc:
+            log.error("conexão recusada, a identidade do agente não foi aceita:\n%s", exc)
+        except ConnectionError as exc:  # TLS, credenciais, agente ocupado...
+            log.error("%s", exc)
+        except OSError as exc:
+            log.error("não foi possível conectar a %s:%d (%s) — o agente está rodando?", host, porta, exc)
+        except ValueError as exc:
+            log.error("%s", exc)
+        else:
+            print(f"Conectado a {agente.endereco} ({agente.nome}).")
+
+
 def run_controller(config: ControllerConfig) -> None:
-    """Laço interativo da CLI: conecta, autentica e lê comandos do operador até 'sair' ou a
-    conexão cair.
+    """Laço interativo da CLI: conecta aos agentes e lê comandos do operador até 'sair'.
+
+    Se nenhuma conexão inicial der certo, encerra.
     """
     log = setup_logging("controlador", config.arquivo_log)
-    host, port = config.host, config.porta
-    conn = Connection(
-        host, port, secret=get_secret(), verificador=criar_verificador(config), log=log, config=config
+    gerenciador = Gerenciador(
+        secret=get_secret(), verificador=criar_verificador(config), config=config, log=log
     )
-    try:
-        conn.connect()
-    except IdentidadeRecusada as exc:
-        log.error("conexão recusada, a identidade do agente não foi aceita:\n%s", exc)
-        return
-    except AuthError as exc:
-        log.error("%s", exc)
-        return
-    except ConnectionError as exc:  # inclui falha no handshake TLS (agente sem TLS, versão antiga...)
-        log.error("%s", exc)
-        return
-    except OSError as exc:
-        log.error("não foi possível conectar a %s:%d (%s) — o agente está rodando?", host, port, exc)
-        return
-
-    done = threading.Event()
-
-    def mensagens_avulsas() -> None:  # eventos que não são resposta a um `request`
-        """Thread que mostra o que chega em `incoming` (eventos sem pedido) e detecta a
-        desconexão. As respostas dos comandos não passam por aqui: voltam direto pelo request.
-        """
-        while not done.is_set():
-            try:
-                msg = conn.incoming.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if msg["acao"] == EVENTO_DESCONECTADO:
-                print(f"\n(conexão encerrada: {msg['args']['motivo']} — pressione Enter para sair)")
-                done.set()
-            else:
-                print(json.dumps(msg, indent=2, ensure_ascii=False))
-
     mostrou_progresso: list[bool] = []
 
     def progresso(feito: int, total: int) -> None:
@@ -348,28 +503,55 @@ def run_controller(config: ControllerConfig) -> None:
         pct = 100 if total == 0 else feito * 100 // total
         print(f"\r  {pct:3d}%  {_tamanho(feito)} / {_tamanho(total)}", end="", file=sys.stderr, flush=True)
 
+    console = Console(gerenciador, progresso, _confirmar_no_terminal)
+    _conectar_inicial(console, config, log)
+    if not gerenciador.agentes():
+        return
+
+    done = threading.Event()
+
+    def mensagens_avulsas() -> None:  # eventos que não são resposta a um `request`
+        """Thread que mostra os eventos de todos os agentes e avisa quando um cai. As
+        respostas dos comandos não passam por aqui: voltam direto pelo request.
+        """
+        while not done.is_set():
+            try:
+                nome, msg = gerenciador.eventos.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if done.is_set():  # saindo: fechar as conexões não é novidade
+                break
+            if msg["acao"] != EVENTO_DESCONECTADO:
+                print(f"\n[{nome}] {json.dumps(msg, indent=2, ensure_ascii=False)}")
+                continue
+            lista = gerenciador.agentes()
+            if any(a.nome == nome for a in lista):  # o `desconectar` do operador não é avisado
+                print(f"\n[{nome}] conexão encerrada: {msg['args']['motivo']}")
+                if not any(a.estado == CONECTADO for a in lista):
+                    print("(nenhum agente conectado: use 'conectar' ou 'sair')")
+
     threading.Thread(target=mensagens_avulsas, daemon=True).start()
 
-    print(f"Conectado a {host}:{port}. Digite 'ajuda' para ver os comandos.")
+    print("Digite 'ajuda' para ver os comandos.")
     try:
-        while not done.is_set():
-            linha = input("> ")
-            if done.is_set() or linha.strip().lower() == "sair":
+        while True:
+            linha = input(console.prompt)
+            if linha.strip().lower() == "sair":
                 break
             try:
-                saida = executar(conn, linha, progresso, config, _confirmar_no_terminal)
+                saida = console.executar(linha)
                 if mostrou_progresso:  # termina a linha da barra de progresso
                     print(file=sys.stderr)
                     mostrou_progresso.clear()
                 if saida:
                     print(saida)
-            except (TransferError, TimeoutError, OSError) as exc:
+            except (TransferError, ValueError, OSError) as exc:  # TimeoutError é um OSError
                 print(f"\nerro: {exc}")
     except (EOFError, KeyboardInterrupt):
         pass
     finally:
         done.set()
-        conn.close()
+        gerenciador.fechar()
 
 
 def _config_da_linha_de_comando(argv: list[str] | None = None) -> ControllerConfig:
@@ -379,7 +561,7 @@ def _config_da_linha_de_comando(argv: list[str] | None = None) -> ControllerConf
     """
     ap = argparse.ArgumentParser(description="Controlador de administração remota")
     ap.add_argument("--config", help="arquivo JSON de configuração (padrão: ./config.json se existir)")
-    ap.add_argument("--host", help="endereço do agente")
+    ap.add_argument("--host", help="endereço do agente (ignora a lista `agentes` da configuração)")
     ap.add_argument("--port", type=int, help="porta do agente")
     ap.add_argument(
         "--fingerprint",
@@ -388,7 +570,8 @@ def _config_da_linha_de_comando(argv: list[str] | None = None) -> ControllerConf
     args = ap.parse_args(argv)
     try:
         return ControllerConfig.carregar(args.config).com(
-            host=args.host, porta=args.port, fingerprint_agente=args.fingerprint
+            host=args.host, porta=args.port, fingerprint_agente=args.fingerprint,
+            agentes=() if args.host else None,
         )
     except ConfigError as exc:
         sys.exit(f"configuração inválida: {exc}")
