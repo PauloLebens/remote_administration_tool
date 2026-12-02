@@ -10,6 +10,7 @@ import threading
 from agent.handlers.exec_handler import ExecHandler
 from agent.handlers.files_handler import FileHandlers
 from agent.handlers.input_handler import InputHandlers
+from agent.handlers.process_handler import ProcessHandlers
 from agent.handlers.sysinfo_handler import handle_sysinfo
 from agent.session import Handler, Observador, Session
 from agent.so.entrada import InputBackend
@@ -29,6 +30,7 @@ def default_handlers(config: AgentConfig, entrada: InputBackend | None = None) -
         Acao.SYSINFO: handle_sysinfo,
     }
     FileHandlers.de_config(config).registrar(handlers)
+    ProcessHandlers().registrar(handlers)
     if entrada is not None:
         InputHandlers(entrada).registrar(handlers)
     return handlers
