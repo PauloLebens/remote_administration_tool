@@ -74,6 +74,8 @@ class Connection:
         self.incoming: queue.Queue[dict[str, Any]] = queue.Queue()
         self._outgoing: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._sock: socket.socket | None = None
+        self.fingerprint: str | None = None  # a identidade do agente, depois de aceita
+        self.endereco_local: str | None = None  # o "ip:porta" que o agente mostra na janela
         self._threads: list[threading.Thread] = []
         self._closed = threading.Event()
         self._notified = False
@@ -125,6 +127,8 @@ class Connection:
         except BaseException:
             cifrado.close()
             raise
+        self.fingerprint = fingerprint
+        self.endereco_local = "{}:{}".format(*cifrado.getsockname()[:2])
         self.log.info("canal %s; identidade do agente confirmada: %s", cifrado.version(), fingerprint)
         return cifrado
 

@@ -11,12 +11,14 @@ RAIZ = Path(__file__).resolve().parent.parent
 SCRIPTS = {
     "iniciar_agente.bat": "-m agent.agent",
     "iniciar_controlador.bat": "-m controller.controller",
+    "iniciar_controlador_gui.bat": "-m controller.ui.app",
 }
 
 # Scripts de duplo clique do macOS (.command).
 SCRIPTS_MAC = {
     "iniciar_agente.command": "-m agent.agent",
     "iniciar_controlador.command": "-m controller.controller",
+    "iniciar_controlador_gui.command": "-m controller.ui.app",
 }
 
 # Persistência ou ocultação no macOS/Linux: login item, LaunchAgent, cron, segundo plano...
