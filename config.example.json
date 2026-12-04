@@ -23,6 +23,7 @@
     "timeout_exec": 330.0,
     "pasta_downloads": ".",
     "arquivo_agentes_conhecidos": "agentes_conhecidos.json",
-    "fingerprint_agente": null
+    "fingerprint_agente": null,
+    "agentes": []
   }
 }

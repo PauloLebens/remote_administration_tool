@@ -253,7 +253,7 @@ class Connection:
                         reason = "encerrada localmente"
                     break
                 validate(msg)
-                self.log.info("recebido %s (id=%s)", msg["acao"], msg["id"])
+                self.log.info("recebido %s de %s:%d (id=%s)", msg["acao"], self.host, self.port, msg["id"])
                 if msg["tipo"] == Tipo.RESPOSTA:
                     with self._pending_lock:
                         espera = self._pending.get(msg["id"])
@@ -280,9 +280,9 @@ class Connection:
                 break
             try:
                 send_msg(self._sock, cmd)
-                self.log.info("enviado %s (id=%s)", cmd["acao"], cmd["id"])
+                self.log.info("enviado %s a %s:%d (id=%s)", cmd["acao"], self.host, self.port, cmd["id"])
             except (OSError, ProtocolError) as exc:
-                self.log.error("falha ao enviar %s: %s", cmd["acao"], exc)
+                self.log.error("falha ao enviar %s a %s:%d: %s", cmd["acao"], self.host, self.port, exc)
                 break
 
     def _notify_disconnect(self, motivo: str) -> None:
@@ -293,5 +293,5 @@ class Connection:
             if self._notified:
                 return
             self._notified = True
-        self.log.info("desconectado: %s", motivo)
+        self.log.info("desconectado de %s:%d: %s", self.host, self.port, motivo)
         self.incoming.put(make_event(EVENTO_DESCONECTADO, {"motivo": motivo}))

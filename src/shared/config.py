@@ -25,6 +25,7 @@ import difflib
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -34,6 +35,7 @@ from shared.protocol import DEFAULT_PORT
 
 CONFIG_PADRAO = "config.json"
 CONFIG_ENV = "RAT_CONFIG"
+_ENDERECO = re.compile(r"(?P<host>[A-Za-z0-9_.\-]+)(?::(?P<porta>[0-9]{1,5}))?")
 
 
 class ConfigError(ValueError):
@@ -41,13 +43,48 @@ class ConfigError(ValueError):
 
 
 def _campo(tipo: str, padrao: Any, minimo: float | None = None, maximo: float | None = None):
-    """Declara um campo da configuração. `tipo`: int | num | txt | txt? (texto opcional)."""
+    """Declara um campo da configuração. `tipo`: int | num | txt | txt? (texto opcional) |
+    enderecos (lista de "host" ou "host:porta").
+    """
     return field(default=padrao, metadata={"tipo": tipo, "min": minimo, "max": maximo})
+
+
+def separar_endereco(texto: str, porta_padrao: int) -> tuple[str, int]:
+    """Separa "host" ou "host:porta" em (host, porta). Levanta ValueError se estiver errado."""
+    achado = _ENDERECO.fullmatch(texto) if isinstance(texto, str) else None
+    if achado is None:
+        raise ValueError(f"endereço inválido: {texto!r} (use host ou host:porta)")
+    if achado["porta"] is None:
+        return achado["host"], porta_padrao
+    porta = int(achado["porta"])
+    if not 0 < porta <= 65535:
+        raise ValueError(f"porta fora da faixa 1 a 65535 em {texto!r}")
+    return achado["host"], porta
+
+
+def _validar_enderecos(nome: str, valor: Any, maximo: float | None) -> tuple[str, ...]:
+    """Confere uma lista de endereços, sem repetidos, e a devolve como tupla (imutável)."""
+    if not isinstance(valor, (list, tuple)):
+        raise ConfigError(f"'{nome}' deve ser uma lista de endereços (recebido: {valor!r})")
+    if maximo is not None and len(valor) > maximo:
+        raise ConfigError(f"'{nome}' aceita no máximo {maximo:g} endereços")
+    vistos = set()
+    for item in valor:
+        try:
+            host, porta = separar_endereco(item, 0)
+        except ValueError as exc:
+            raise ConfigError(f"'{nome}': {exc}") from exc
+        if (host.lower(), porta) in vistos:
+            raise ConfigError(f"'{nome}': endereço repetido: {item!r}")
+        vistos.add((host.lower(), porta))
+    return tuple(valor)
 
 
 def _validar(nome: str, meta: dict[str, Any], valor: Any) -> Any:
     """Confere tipo e faixa de um valor e o devolve normalizado (num vira float)."""
     tipo, lo, hi = meta["tipo"], meta["min"], meta["max"]
+    if tipo == "enderecos":
+        return _validar_enderecos(nome, valor, hi)
     if tipo == "txt?" and valor is None:
         return None
     if tipo in ("txt", "txt?"):
@@ -197,6 +234,8 @@ class ControllerConfig(_Config):
     pasta_downloads: str = _campo("txt", ".")  # destino padrão do `get` sem caminho local
     arquivo_agentes_conhecidos: str = _campo("txt", "agentes_conhecidos.json")  # identidades já confirmadas
     fingerprint_agente: str | None = _campo("txt?", None)  # se informada, só este agente é aceito
+    # agentes conectados na partida ("host" ou "host:porta"); vazio = só `host` e `porta`
+    agentes: tuple[str, ...] = _campo("enderecos", (), maximo=64)
 
     def _validar_cruzado(self) -> None:
         """A impressão digital informada precisa ser um SHA-256 completo e bem formado."""

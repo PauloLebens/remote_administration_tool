@@ -236,7 +236,10 @@ class FimDaSessaoTests(ServidorCase):
         return processo
 
     def terminou(self, processo):
-        return not processo.is_running() or processo.status() == psutil.STATUS_ZOMBIE
+        try:
+            return not processo.is_running() or processo.status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:  # sumiu entre uma consulta e a outra
+            return True
 
     def test_kill_switch_mata_o_exec_em_andamento(self):
         conn = self.conecta()
