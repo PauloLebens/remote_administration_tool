@@ -170,6 +170,8 @@ class AgentConfig(_Config):
     exec_timeout_max: float = _campo("num", 300.0, 0.1, 3600.0)  # teto, mesmo se o pedido pedir mais
     exec_saida_max: int = _campo("int", 1024 * 1024, 1024, 64 * 1024 * 1024)  # por stream
     ls_max_entradas: int = _campo("int", 5000, 1, 100_000)
+    workers_sessao: int = _campo("int", 4, 1, 16)  # comandos executados ao mesmo tempo
+    fila_max: int = _campo("int", 64, 1, 1024)  # pedidos esperando a vez; acima disso, recusa
 
     def _validar_cruzado(self) -> None:
         """O timeout padrão do EXEC não pode passar do teto."""

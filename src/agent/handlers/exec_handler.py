@@ -4,12 +4,15 @@ Pontos de robustez:
   - timeout: o comando é morto, com seus filhos, se passar do prazo;
   - stdin fechado: um comando que pergunta algo não trava esperando teclado;
   - saída limitada: um `yes` da vida não esgota a memória do agente (o excesso
-    é lido e descartado, para o processo não bloquear num pipe cheio).
+    é lido e descartado, para o processo não bloquear num pipe cheio);
+  - fim da sessão: o que ainda estiver rodando é morto junto com os filhos, para o
+    kill switch não deixar processo órfão.
 """
 
 from __future__ import annotations
 
 import codecs
+import contextlib
 import locale
 import logging
 import os
@@ -17,7 +20,7 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, ContextManager, Iterator
 
 from shared.config import AgentConfig
 
@@ -73,9 +76,17 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_command(cmd: str, timeout: float, max_output: int) -> dict[str, Any]:
+def run_command(
+    cmd: str,
+    timeout: float,
+    max_output: int,
+    acompanhar: Callable[[subprocess.Popen], ContextManager[None]] | None = None,
+) -> dict[str, Any]:
     """Executa `cmd` num shell, com timeout e captura limitada de stdout/stderr, e devolve o
     dicionário de resultado. Ao estourar o prazo mata a árvore inteira de processos.
+
+    `acompanhar` recebe o processo recém-criado e envolve a espera por ele, para quem chama
+    poder interrompê-lo.
     """
     popen_kw: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -96,12 +107,13 @@ def run_command(cmd: str, timeout: float, max_output: int) -> dict[str, Any]:
     err.start()
 
     expirou = False
-    try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        expirou = True
-        _kill_tree(proc)
-        proc.wait()
+    with acompanhar(proc) if acompanhar else contextlib.nullcontext():
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            expirou = True
+            _kill_tree(proc)
+            proc.wait()
     # Um filho em segundo plano pode manter o pipe aberto; não esperamos por ele.
     out.join(2)
     err.join(2)
@@ -130,6 +142,41 @@ class ExecHandler:
         self.timeout_padrao = timeout_padrao
         self.timeout_max = timeout_max
         self.saida_max = saida_max
+        # Vários workers executam comandos ao mesmo tempo: o conjunto abaixo e a marca
+        # `_aceitando` só são lidos e alterados com o lock (região crítica).
+        self._lock = threading.Lock()
+        self._em_andamento: set[subprocess.Popen] = set()
+        self._aceitando = True
+
+    def abrir(self) -> None:
+        """Chamado no começo de cada sessão: volta a aceitar comandos."""
+        with self._lock:
+            self._aceitando = True
+
+    def interromper(self) -> None:
+        """Mata o que estiver rodando, com os filhos, e o que tentar começar depois disso."""
+        with self._lock:
+            self._aceitando = False
+            processos = list(self._em_andamento)
+        for proc in processos:
+            if proc.poll() is None:
+                log.warning("EXEC interrompido: encerrando o processo %d e os filhos", proc.pid)
+                _kill_tree(proc)
+
+    @contextlib.contextmanager
+    def _acompanhar(self, proc: subprocess.Popen) -> Iterator[None]:
+        """Registra o processo enquanto ele roda. Se a sessão já acabou, mata-o na hora."""
+        with self._lock:
+            aceitando = self._aceitando
+            if aceitando:
+                self._em_andamento.add(proc)
+        if not aceitando:
+            _kill_tree(proc)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._em_andamento.discard(proc)
 
     @classmethod
     def de_config(cls, config: AgentConfig) -> ExecHandler:
@@ -151,7 +198,7 @@ class ExecHandler:
             raise ValueError("'timeout' deve ser um número positivo (segundos)")
         timeout = min(float(timeout), self.timeout_max)
 
-        resultado = run_command(cmd, timeout, self.saida_max)
+        resultado = run_command(cmd, timeout, self.saida_max, self._acompanhar)
         log.info(
             "EXEC terminou: codigo=%s expirou=%s truncado=%s tempo=%.2fs",
             resultado["codigo"], resultado["expirou"], resultado["truncado"], resultado["tempo_s"],
