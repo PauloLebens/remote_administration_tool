@@ -90,7 +90,7 @@ class DialogoConfianca(QDialog):
         self.rotulo_fingerprint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         instrucao = QLabel(
             "Compare com a janela do agente. Se for diferente, não confie.\n"
-            "O agente espera poucos segundos: se a conexão falhar, conecte de novo.",
+            "Confira com calma: se o prazo do agente vencer, o controlador conecta de novo.",
             wordWrap=True,
         )
         botoes = QDialogButtonBox()

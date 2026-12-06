@@ -22,7 +22,7 @@ from controller import controller as cli
 from controller.confianca import (
     AgentesConhecidos, IdentidadeMudou, IdentidadeRecusada, VerificadorFixo,
 )
-from controller.connection import Connection
+from controller.connection import AuthError, Connection
 from shared import fingerprint as fp_mod
 from shared.config import AgentConfig, ConfigError, ControllerConfig
 from shared.protocol import Acao
@@ -321,6 +321,79 @@ class ConhecidosViaConexaoTests(AgenteCase):
         arq.write_text(json.dumps({f"127.0.0.1:{self.porta}": fp_mod.formatar(b"o de antes")}))
         with self.assertRaises(IdentidadeMudou):
             Connection("127.0.0.1", self.porta, secret=SECRET, verificador=AgentesConhecidos(arq)).connect()
+
+
+class ConferenciaDemoradaTests(AgenteCase):
+    """O operador compara a impressão digital com calma, e o agente já está contando o prazo."""
+
+    auth_timeout = 0.5
+
+    def verificador_lento(self, demora):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.perguntas = []
+
+        def perguntar(host, porta, fp):
+            self.perguntas.append(fp)
+            time.sleep(demora)
+            return True
+
+        return AgentesConhecidos(Path(t.name) / "k.json", perguntar)
+
+    def test_reconecta_sozinho_e_pergunta_uma_vez_so(self):
+        c = self.conecta(verif=self.verificador_lento(1.5))
+        self.assertTrue(c.connected)
+        self.assertEqual(c.request(Acao.ECHO, {"x": 1}, timeout=5)["status"], "ok")
+        self.assertEqual(self.perguntas, [FINGERPRINT])
+
+    def test_segredo_errado_continua_recusado(self):
+        c = Connection("127.0.0.1", self.porta, secret="segredo-errado", verificador=self.verificador_lento(1.5))
+        with self.assertRaisesRegex(AuthError, "credenciais inválidas"):
+            c.connect()
+        self.assertEqual(len(self.perguntas), 1)
+
+    def test_recusar_nao_reconecta(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        perguntas = []
+
+        def recusar(host, porta, fp):
+            perguntas.append(fp)
+            time.sleep(1.2)
+            return False
+
+        verif = AgentesConhecidos(Path(t.name) / "k.json", recusar)
+        with self.assertRaises(IdentidadeRecusada):
+            Connection("127.0.0.1", self.porta, secret=SECRET, verificador=verif).connect()
+        self.assertEqual(len(perguntas), 1)
+
+
+class QuedaNoHandshakeTests(unittest.TestCase):
+    """Sem demora na conferência, uma queda no handshake não gera segunda tentativa."""
+
+    def test_uma_tentativa_so(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(4)
+        sock.settimeout(1.5)
+        self.addCleanup(sock.close)
+        aceitas = []
+
+        def agente_que_desliga():
+            while True:
+                try:
+                    c, _ = sock.accept()
+                    aceitas.append(1)
+                    CONTEXTO.wrap_socket(c, server_side=True).close()
+                except OSError:
+                    return
+
+        t = threading.Thread(target=agente_que_desliga, daemon=True)
+        t.start()
+        with self.assertRaises(ConnectionError):
+            Connection("127.0.0.1", sock.getsockname()[1], secret=SECRET, verificador=verificador()).connect()
+        t.join(4)
+        self.assertEqual(len(aceitas), 1)
 
 
 class Relay:
