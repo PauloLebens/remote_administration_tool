@@ -444,5 +444,18 @@ class FilaDeTrabalhoTests(unittest.TestCase):
                 AgentConfig(**{campo: ruim})
 
 
+class PortaOcupadaTests(unittest.TestCase):
+    def test_segundo_agente_na_mesma_porta_e_recusado(self):
+        primeiro = AgentServer(AgentConfig(host="127.0.0.1", porta=0), secret=SECRET, contexto_tls=CONTEXTO)
+        primeiro.open()
+        self.addCleanup(primeiro.stop)
+        segundo = AgentServer(
+            AgentConfig(host="127.0.0.1", porta=primeiro.port), secret=SECRET, contexto_tls=CONTEXTO
+        )
+        self.addCleanup(segundo.stop)
+        with self.assertRaises(OSError):
+            segundo.open()
+
+
 if __name__ == "__main__":
     unittest.main()

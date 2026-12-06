@@ -99,8 +99,16 @@ class AgentServer:
         """Abre a porta. Separado de serve_forever para que quem chama saiba
         a porta real (útil com port=0 nos testes) antes de começar a aceitar."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((self.host, self.port))
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            # Windows: SO_REUSEADDR deixaria dois agentes dividirem a mesma porta, sem aviso
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((self.host, self.port))
+        except OSError:  # porta em uso: não deixa o socket aberto para trás
+            sock.close()
+            raise
         sock.listen(CONEXOES_PENDENTES_MAX)
         sock.settimeout(0.5)  # o accept acorda a cada 0,5 s para checar stop()
         self.port = sock.getsockname()[1]
