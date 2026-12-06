@@ -98,9 +98,9 @@ $env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m controller.ui.app
 ```
 
 Na janela, clique em **+ Novo**, informe o endereço do agente (`ip` ou `ip:porta`) e o segredo.
-Ela tem abas de Visão geral, Terminal, Arquivos, Processos e Tela remota (esta só com mouse e
-teclado; veja as [limitações](#limitações-conhecidas)). Dá para conectar vários agentes e
-alternar entre eles na lista lateral.
+Ela tem abas de Visão geral, Terminal, Arquivos, Processos e Tela remota (prévia da tela do
+agente, com botão **Atualizar** e modo **Ao vivo**, mais mouse e teclado). Dá para conectar
+vários agentes e alternar entre eles na lista lateral.
 
 **Console de texto**: duplo clique em `iniciar_controlador.bat` (ou `.command`), ou:
 
@@ -145,6 +145,7 @@ No console de texto (a interface gráfica oferece o mesmo pelas abas):
 | `put <local> [remoto]` | envia um arquivo (verifica o SHA-256) |
 | `ps [filtro]` | lista os processos por uso de CPU; `*` marca o próprio agente |
 | `kill <pid> [forcar]` | encerra um processo, depois de mostrar qual é e pedir confirmação |
+| `tela [arquivo.jpg]` | captura a tela do agente e grava em JPEG (padrão: `tela.jpg` na pasta de downloads) |
 | `mouse <x> <y>` / `mouse rel <dx> <dy>` | move o cursor (absoluto ou relativo) |
 | `click [esq\|dir\|meio] [duplo]` | clica na posição atual |
 | `scroll <dy> [dx]` | rola a roda do mouse |
@@ -219,8 +220,8 @@ $env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m unittest discover -s tests
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests
 ```
 
-A suíte leva alguns minutos. No Windows 11 ela tem 386 testes, 7 são pulados e 2 falham só
-nesse sistema (veja as [limitações](#limitações-conhecidas)). Para rodar um módulo só,
+A suíte leva alguns minutos. No Windows 11 ela tem 408 testes, e 8 são pulados (os que
+dependem de recursos de outro sistema). Para rodar um módulo só,
 acrescente o nome depois do `-s tests`, por exemplo `-p "test_processos.py"`.
 
 ## Estrutura do projeto
@@ -228,8 +229,8 @@ acrescente o nome depois do `-s tests`, por exemplo `-p "test_processos.py"`.
 ```
 src/
   agent/        o agente: servidor, sessão, tratadores e janela do indicador
-    handlers/   EXEC, SYSINFO, LS/GET/PUT, mouse e teclado, PS e KILL
-    so/         parte que depende do sistema operacional (injeção de entrada, atalho global)
+    handlers/   EXEC, SYSINFO, LS/GET/PUT, mouse e teclado, PS e KILL, SCREENSHOT
+    so/         parte que depende do sistema operacional (injeção de entrada, captura de tela, atalho global)
     ui/         janela do indicador visível e kill switch
   controller/   o controlador: conexão, console de texto, gerenciador de agentes
     ui/         interface gráfica (PySide6) e suas abas
@@ -249,25 +250,21 @@ DIVIDA_TECNICA.md                   itens conhecidos para depois
 | RF4 Listar arquivos | feito (`ls`) |
 | RF5 Transferência | feito (`get` e `put`, com SHA-256 e blocos) |
 | RF6 a RF8 Mouse e teclado | feito (`mouse`, `click`, `scroll`, `digitar`, `combo`) |
-| RF9 Captura de tela | **não implementado** (opcional) |
-| RF10 Tela contínua | **não implementado** (opcional) |
+| RF9 Captura de tela | feito (`tela`, e **Atualizar** na aba Tela remota) |
+| RF10 Tela contínua | feito como pedidos repetidos (modo **Ao vivo**, cerca de 1 quadro por segundo) |
 | RF11 Lista de processos | feito (`ps` e `kill`) |
 | RF12 Múltiplos agentes | feito (console e interface gráfica) |
 | Concorrência e robustez | feito: threads e filas no agente, mensagem malformada derruba só a própria conexão |
 
 ## Limitações conhecidas
 
-- **Sem captura de tela** (RF9 e RF10): a aba **Tela remota** da interface só controla mouse e
-  teclado, e avisa disso.
+- **Tela ao vivo por pedidos repetidos**: não há fluxo de vídeo; o modo **Ao vivo** pede um
+  quadro JPEG (até 960 px de largura) assim que o anterior chega. Só funciona com o indicador
+  visível, lê o monitor inteiro e nunca grava a imagem em disco no agente.
 - **Acentos no `exec` do Windows**: a saída é lida como UTF-8 ou como a codificação do prompt
   (OEM). Um programa que escreva em outra codificação pode aparecer com acentos trocados.
-- **Dois testes falham no Windows** desde antes: `test_a_impressao_digital_cabe_inteira_na_janela`
-  (a janela fica estreita para a impressão digital) e
-  `test_agente_com_outro_certificado_e_recusado_sem_enviar_nada` (intermitente). Não afetam o
-  uso.
 - **`ps` demora alguns segundos** no Windows com centenas de processos abertos, e o campo
   `estado` vem vazio.
-- **Duas instâncias do agente na mesma porta** podem coexistir no Windows; use portas diferentes.
 - **macOS e Linux**: não verificados nesta versão. No macOS o controle de mouse e teclado exige
   conceder **Acessibilidade** ao Terminal ou ao Python, e a porta 5000 costuma estar ocupada pelo
   AirPlay (por isso o padrão é 5055).
