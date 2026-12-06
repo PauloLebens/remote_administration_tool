@@ -54,11 +54,12 @@ class InterfaceCase(unittest.TestCase):
     config: dict = {}
     entrada = None
     observador = None
+    captura = None
 
     def setUp(self):
         self.server = AgentServer(
             AgentConfig(host="127.0.0.1", porta=0), secret=SECRET, contexto_tls=CONTEXTO,
-            entrada=self.entrada, observador=self.observador,
+            entrada=self.entrada, observador=self.observador, captura=self.captura,
         )
         self.server.open()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

@@ -4,17 +4,21 @@ real. Rodar: PYTHONPATH=src python -m unittest discover -s tests
 
 import unittest
 
+from test_captura import FalsaCaptura
 from test_input import FalsoBackend, FalsoObservador
 from test_interface import SEM_QT, InterfaceCase, bombear
 
 if not SEM_QT:
-    from controller.ui.abas.tela import SEM_CAPTURA, TelaRemota, descrever_entrada
+    from controller.ui.abas.tela import SEM_CAPTURA_NO_AGENTE, TEXTO_SEM_IMAGEM, TelaRemota, descrever_entrada
 
 
 class TelaCase(InterfaceCase):
+    com_captura = False
+
     def setUp(self):
         self.be = FalsoBackend()
         self.entrada, self.observador = self.be, FalsoObservador([])
+        self.captura = FalsaCaptura(320, 200) if self.com_captura else None
         super().setUp()
         self.conectar()
         self.tela = self.aba(TelaRemota)
@@ -74,10 +78,11 @@ class TelaTests(TelaCase):
         self.assertIn("tecla desconhecida", self.registro())
         self.assertEqual(self.be.chamadas, [])
 
-    def test_avisa_que_nao_ha_captura_de_tela(self):
-        from PySide6.QtWidgets import QLabel
-
-        self.assertIn(SEM_CAPTURA, [r.text() for r in self.tela.findChildren(QLabel)])
+    def test_agente_sem_captura_mostra_o_aviso_e_nao_liga_o_ao_vivo(self):
+        self.tela.caixa_ao_vivo.setChecked(True)
+        self.assertTrue(bombear(lambda: self.tela.imagem.text() == SEM_CAPTURA_NO_AGENTE), self.tela.imagem.text())
+        self.assertFalse(self.tela.caixa_ao_vivo.isChecked())
+        self.assertFalse(self.tela._relogio.isActive())
 
     def test_desconectado_nada_e_enviado(self):
         self.server.stop()
@@ -85,6 +90,42 @@ class TelaTests(TelaCase):
         self.tela.clicar()
         bombear(timeout=0.3)
         self.assertEqual((self.be.chamadas, self.registro()), ([], ""))
+
+
+class ImagemTests(TelaCase):
+    com_captura = True
+
+    def test_atualizar_mostra_a_tela_do_agente(self):
+        self.assertEqual(self.tela.imagem.text(), TEXTO_SEM_IMAGEM)
+        self.tela.botao_atualizar.click()
+        self.assertTrue(bombear(lambda: self.tela._pixmap is not None), "a imagem não chegou")
+        self.assertFalse(self.tela._pixmap.isNull())
+        self.assertEqual((self.tela._pixmap.width(), self.tela._pixmap.height()), (320, 200))
+        self.assertIn("320x200", self.tela.rotulo_tela.text())
+
+    def test_ao_vivo_repete_os_pedidos_e_para_ao_desligar(self):
+        self.tela.caixa_ao_vivo.setChecked(True)
+        self.assertTrue(bombear(lambda: len(self.captura.pedidos) >= 3), "o modo ao vivo não repetiu")
+        self.tela.caixa_ao_vivo.setChecked(False)
+        bombear(timeout=0.3)  # deixa terminar um pedido que já estava no ar
+        antes = len(self.captura.pedidos)
+        bombear(timeout=1.0)
+        self.assertEqual(len(self.captura.pedidos), antes)
+
+    def test_nunca_ha_dois_pedidos_de_imagem_ao_mesmo_tempo(self):
+        self.tela._pedindo = True
+        self.tela.atualizar_tela()
+        bombear(timeout=0.3)
+        self.assertEqual(self.captura.pedidos, [])
+
+    def test_ao_perder_a_conexao_o_ao_vivo_desliga_e_a_imagem_some(self):
+        self.tela.botao_atualizar.click()
+        self.assertTrue(bombear(lambda: self.tela._pixmap is not None))
+        self.tela.caixa_ao_vivo.setChecked(True)
+        self.server.stop()
+        self.assertTrue(bombear(lambda: not self.tela.caixa_ao_vivo.isChecked()), "o ao vivo não parou")
+        self.assertTrue(bombear(lambda: self.tela._pixmap is None))
+        self.assertEqual(self.tela.imagem.text(), TEXTO_SEM_IMAGEM)
 
 
 @unittest.skipIf(SEM_QT, SEM_QT or "")
