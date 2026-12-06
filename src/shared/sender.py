@@ -13,7 +13,10 @@ from shared.protocol import MAX_MESSAGE_SIZE, ProtocolError
 
 def encode_frame(msg: dict[str, Any]) -> bytes:
     """Serializa `msg` e prefixa o tamanho do corpo."""
-    body = json.dumps(msg, ensure_ascii=False).encode("utf-8")
+    try:
+        body = json.dumps(msg, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:  # ex.: nome de arquivo que não é UTF-8 válido
+        raise ProtocolError(f"mensagem com texto que não pode ser enviado em UTF-8: {exc.reason}") from exc
     if len(body) > MAX_MESSAGE_SIZE:
         raise ProtocolError(
             f"mensagem de {len(body)} bytes excede o limite de {MAX_MESSAGE_SIZE}"

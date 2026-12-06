@@ -5,6 +5,7 @@ import socket
 import struct
 import threading
 import unittest
+from unittest import mock
 
 from agent.server import AgentServer
 from controller.connection import EVENTO_DESCONECTADO, AuthError, Connection
@@ -120,6 +121,52 @@ class ConnectionTests(ServerCase):
             livre = s.getsockname()[1]
         with self.assertRaises(OSError):
             Connection("127.0.0.1", livre, secret=SECRET, verificador=verificador()).connect(timeout=1)
+
+
+class MensagemMalformadaTests(ServerCase):
+    """Corpos que antes escapavam como Traceback no terminal, fora do log do agente."""
+
+    CORPOS = (
+        b'{"id":"a","tipo":[],"acao":"AUTH"}',
+        b'{"id":"\\ud800","tipo":"comando","acao":"ECHO"}',
+        b"[" * 200_000,
+    )
+
+    def enviar_cru(self, s, corpo):
+        s.sendall(struct.pack("!I", len(corpo)) + corpo)
+
+    def test_sem_autenticar_vai_para_o_log_e_o_agente_segue(self):
+        for corpo in self.CORPOS:
+            with self.subTest(corpo=corpo[:40]):
+                with self.assertLogs("agente", "INFO") as logs:
+                    with socket_tls(self.port) as s:
+                        recv_msg(s)  # desafio
+                        self.enviar_cru(s, corpo)
+                        self.assertIsNone(recv_msg(s))
+                    with socket_tls(self.port) as s:
+                        self.assertEqual(autentica(s)["status"], "ok")
+                self.assertTrue(any("mensagem inválida" in linha for linha in logs.output), logs.output)
+
+    def test_autenticado_vai_para_o_log(self):
+        for corpo in self.CORPOS:
+            with self.subTest(corpo=corpo[:40]):
+                with self.assertLogs("agente", "INFO") as logs:
+                    with socket_tls(self.port) as s:
+                        autentica(s)
+                        self.enviar_cru(s, corpo)
+                        self.assertIsNone(recv_msg(s))
+                    with socket_tls(self.port) as s:
+                        autentica(s)
+                self.assertTrue(any("mensagem inválida" in linha for linha in logs.output), logs.output)
+
+    def test_falha_imprevista_na_leitura_vai_para_o_log(self):
+        with mock.patch("agent.session.validate", side_effect=RuntimeError("defeito simulado")):
+            with self.assertLogs("agente", "ERROR") as logs:
+                with socket_tls(self.port) as s:
+                    recv_msg(s)
+                    send_msg(s, make_command(Acao.AUTH, {"prova": "x"}))
+                    self.assertIsNone(recv_msg(s))
+        self.assertTrue(any("defeito simulado" in linha for linha in logs.output))
 
 
 class AuthTests(ServerCase):
