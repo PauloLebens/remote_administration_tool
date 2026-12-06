@@ -49,6 +49,19 @@ class ExecTests(unittest.TestCase):
     def test_unicode(self):
         self.assertEqual(exec_("echo 'olá ✓'")["stdout"].strip(), "olá ✓")
 
+    @unittest.skipIf(POSIX, "codepage OEM é do Windows")
+    def test_acentos_do_prompt_do_windows(self):
+        self.assertEqual(exec_("echo ação é útil")["stdout"].strip(), "ação é útil")
+
+    @unittest.skipIf(POSIX, "codepage OEM é do Windows")
+    def test_acentos_de_um_script_python(self):
+        r = exec_(f"{PY} -c \"print('a\\u00e7\\u00e3o')\"")
+        self.assertEqual(r["stdout"].strip(), "ação")
+
+    def test_saida_em_utf8_continua_certa(self):
+        r = exec_(f"{PY} -c \"import sys; sys.stdout.buffer.write('ação ✓'.encode('utf-8'))\"")
+        self.assertEqual(r["stdout"], "ação ✓")
+
     def test_timeout_mata_o_comando(self):
         t0 = time.monotonic()
         r = exec_(f'{PY} -c "import time; time.sleep(30)"', timeout=0.5)

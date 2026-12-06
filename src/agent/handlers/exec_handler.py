@@ -55,12 +55,23 @@ class _Capture(threading.Thread):
 
 
 def _decode(data: bytes) -> str:
-    """UTF-8 se for UTF-8; senão a codificação local (ex.: cp850 no Windows).
+    """UTF-8 se for UTF-8; senão a codificação do console: no Windows a OEM (ex.: cp850),
+    que é a do prompt e dos programas do sistema, e não a das janelas (cp1252).
     final=False tolera um caractere cortado no fim por causa do limite de saída."""
     try:
         return codecs.getincrementaldecoder("utf-8")("strict").decode(data, final=False)
     except UnicodeDecodeError:
-        return data.decode(locale.getpreferredencoding(False), errors="replace")
+        alternativa = "oem" if os.name == "nt" else locale.getpreferredencoding(False)
+        return data.decode(alternativa, errors="replace")
+
+
+def _ambiente() -> dict[str, str] | None:
+    """Ambiente do comando. No Windows pede UTF-8 aos programas em Python, que num pipe
+    escreveriam em cp1252; quem já definiu PYTHONIOENCODING continua valendo.
+    """
+    if os.name != "nt":
+        return None
+    return {"PYTHONIOENCODING": "utf-8", **os.environ}
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -100,6 +111,7 @@ def run_command(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=_ambiente(),
         **popen_kw,
     )
     out, err = _Capture(proc.stdout, max_output), _Capture(proc.stderr, max_output)
