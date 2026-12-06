@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from agent.server import AgentServer
 from agent.so.atalho import DESCRICAO_ATALHO, criar_atalho
+from agent.so.captura import CapturaIndisponivel, CapturaMss
 from agent.so.entrada import EntradaIndisponivel
 from agent.so.entrada_pynput import PynputBackend, diagnostico
 from agent.ui.despachante import EntradaNaThreadPrincipal
@@ -88,8 +89,16 @@ def main(config: AgentConfig) -> None:
         log.warning(aviso)
         janela.avisar(aviso)
 
+    try:
+        captura = CapturaMss()
+    except CapturaIndisponivel as exc:
+        captura = None  # o agente sobe, mas sem captura de tela
+        log.warning("captura de tela indisponível: %s", exc)
+        janela.avisar(f"Captura de tela indisponível: {exc}")
+
     server = AgentServer(
-        config, secret=secret, contexto_tls=contexto_tls, log=log, observador=janela, entrada=entrada
+        config, secret=secret, contexto_tls=contexto_tls, log=log, observador=janela,
+        entrada=entrada, captura=captura,
     )
     try:
         server.open()  # falha aqui (porta em uso) aparece na hora, e não numa thread

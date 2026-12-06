@@ -228,7 +228,9 @@ class AgenteFalsoTests(AgenteCase):
         t.join(3)
         self.assertIn(fp_falso, str(cm.exception))
         self.assertIn(FINGERPRINT, str(cm.exception))
-        self.assertEqual(recebido, [b""], "o controlador enviou dados a um agente não verificado")
+        # No Windows o sistema às vezes aborta a conexão (WinError 10053) antes de o impostor
+        # terminar o TLS: nesse caso o impostor nem chega a ler, o que também significa "nada enviado".
+        self.assertIn(recebido, ([b""], [b"<falhou>"]), "o controlador enviou dados a um agente não verificado")
         self.assertFalse(c.connected)
 
     def test_identidade_correta_passa(self):
@@ -508,8 +510,9 @@ class SemModoInseguroTests(unittest.TestCase):
         for arq in raiz.rglob("*.py"):
             if arq.name == "tls.py":
                 continue
-            self.assertNotIn("CERT_NONE", arq.read_text(), str(arq))
-            self.assertNotIn("check_hostname", arq.read_text(), str(arq))
+            texto = arq.read_text(encoding="utf-8")
+            self.assertNotIn("CERT_NONE", texto, str(arq))
+            self.assertNotIn("check_hostname", texto, str(arq))
 
 
 if __name__ == "__main__":

@@ -36,8 +36,9 @@ $env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m agent.agent --port 5056
 | 1:20 | B | aba **Terminal**: `whoami`, depois `ping -n 8 127.0.0.1` e, sem esperar, `echo ola` | `echo` responde antes de o `ping` terminar | RF2, concorrência |
 | 1:50 | B | aba **Arquivos**: listar `C:\demo`, **Baixar** `relatorio.txt`, **Enviar arquivo** `enviado.txt` | "concluído (…, SHA-256 conferido)"; o arquivo aparece em A | RF4, RF5 |
 | 2:30 | A | abrir o Bloco de Notas e deixá-lo em foco | | |
-| 2:35 | B | aba **Tela remota**: **Mover (absoluto)** para cima do Bloco de Notas, **Clicar**, **Digitar** `ola do controlador`, `ctrl+a` | o cursor se move e o texto aparece em A | RF6, RF7, RF8 |
-| 3:10 | B | aba **Processos**: filtrar `notepad`, selecionar, marcar **Forçar**, **Encerrar processo**, confirmar | o Bloco de Notas fecha em A | RF11 |
+| 2:35 | B | aba **Tela remota**: **Atualizar**, depois marcar **Ao vivo** | a prévia mostra a tela de A, com a janela vermelha do indicador, e se atualiza | RF9, RF10 |
+| 2:50 | B | ainda na aba: **Mover (absoluto)** para cima do Bloco de Notas, **Clicar**, **Digitar** `ola do controlador`, `ctrl+a` | o cursor se move e o texto aparece em A **e na prévia de B** | RF6, RF7, RF8 |
+| 3:10 | B | desmarcar **Ao vivo**; aba **Processos**: filtrar `notepad`, selecionar, marcar **Forçar**, **Encerrar processo**, confirmar | o Bloco de Notas fecha em A | RF11 |
 | 3:35 | B | **+ Novo**, `127.0.0.1:5056`, conferir e confiar; alternar entre os dois na lista | dois agentes conectados, cada um com seus dados | RF12 |
 | 4:00 | B | abrir `iniciar_controlador.bat` apontando para A, com a interface ainda conectada | "conexão recusada pelo agente: ocupado" | um controlador por vez |
 | 4:20 | A | abrir `logs\agente.log` | conexões, comandos, a recusa; o texto digitado como `<18 caracteres>` | log, sem coleta do texto |
@@ -50,8 +51,9 @@ Observações para quem apresenta:
 - A aba **Processos** leva alguns segundos para listar no Windows.
 - O `Mover (absoluto)` usa coordenadas da tela de A; combine antes um ponto sobre o Bloco de
   Notas, por exemplo maximizando-o e usando `x 400, y 400`.
-- A aba **Tela remota** não mostra a tela de A (a captura é opcional e não foi feita): filme as
-  duas telas.
+- Na aba **Tela remota**, a prévia atualiza cerca de uma vez por segundo. Se o agente tiver sido
+  iniciado sem indicador visível, a prévia avisa que ele não tem captura de tela. Filme também a
+  tela de A, para mostrar o indicador vermelho ao mesmo tempo.
 
 ## 3. Verificação completa
 
@@ -75,6 +77,7 @@ Marcar cada linha no ensaio. "Console" é o `iniciar_controlador.bat`.
 | F12 | `ps python` | o agente marcado com `*` | ☐ |
 | F13 | abrir o Bloco de Notas em A; `ps notepad`; `kill <pid> forcar`; responder `s` | processo encerrado | ☐ |
 | F14 | `kill <pid do agente>` e responder `s` | o agente recusa: "é o próprio agente ou quem o iniciou" | ☐ |
+| F14b | `tela`; depois `tela C:/demo/captura.jpg` | `tela salva em …` com o tamanho; abrir o JPEG e conferir que é a tela de A | ☐ |
 | F15 | `mouse 400 400`, `mouse rel 50 0`, `click`, `scroll -3` | cursor e rolagem em A | ☐ |
 | F16 | `digitar ola` e `combo ctrl a`, com o Bloco de Notas em foco | texto digitado e selecionado | ☐ |
 | F17 | `conectar 127.0.0.1 5056`, `agentes`, `todos info`, `usar <nome>`, `desconectar <nome>` | dois agentes, respostas identificadas | ☐ |
@@ -96,6 +99,8 @@ Marcar cada linha no ensaio. "Console" é o `iniciar_controlador.bat`.
 | S10 | tentar minimizar a janela do agente; abrir outras por cima | não minimiza e fica por cima | ☐ |
 | S11 | reiniciar a máquina A | o agente **não** volta sozinho | ☐ |
 | S12 | procurar no log de A o texto do F16 | só a quantidade de caracteres | ☐ |
+| S13 | iniciar o agente com a janela do indicador impedida (sem ambiente gráfico) | o agente não inicia; sem indicador não existe captura nem entrada | ☐ |
+| S14 | procurar no log de A os pedidos `SCREENSHOT` e a pasta de A | cada captura registrada; nenhuma imagem gravada em A | ☐ |
 
 ### Robustez
 

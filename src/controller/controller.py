@@ -1,11 +1,13 @@
 """CLI provisória do controlador (a interface PySide6 vem na Etapa 8).
 
 Comandos: ajuda | info | exec <cmd> | ls [caminho] | get <remoto> [local]
-          | put <local> [remoto] | ps [filtro] | kill <pid> [forcar] | echo <texto>
+          | put <local> [remoto] | ps [filtro] | kill <pid> [forcar] | tela [arquivo]
+          | echo <texto>
           | conectar | agentes | usar | desconectar | todos | sair
 """
 
 import argparse
+import base64
 import json
 import logging
 import queue
@@ -32,6 +34,7 @@ AJUDA = """\
   put <local> [remoto]       envia um arquivo ao agente (verifica SHA-256)
   ps [filtro]                lista os processos do agente (* marca o próprio agente)
   kill <pid> [forcar]        encerra um processo do agente (pede confirmação)
+  tela [arquivo.jpg]         captura a tela do agente e salva a imagem
   mouse <x> <y>              move o cursor do agente (coordenadas absolutas)
   mouse rel <dx> <dy>        move o cursor em relação à posição atual
   click [esq|dir|meio] [duplo]  clica na posição atual do cursor
@@ -189,6 +192,44 @@ def _comando_kill(conn: Connection, resto: str, confirmar: Callable[[str], bool]
     return f"PID {r['pid']} ({r['nome']}) não terminou a tempo{dica}"
 
 
+def decodificar_captura(resultado: dict[str, Any]) -> bytes:
+    """Devolve os bytes do JPEG de uma resposta SCREENSHOT.
+
+    Levanta TransferError se a resposta não traz uma imagem JPEG válida em base64.
+    """
+    if resultado.get("formato") != "jpeg":
+        raise TransferError(f"formato de imagem desconhecido: {resultado.get('formato')!r}")
+    try:
+        return base64.b64decode(resultado["dados"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TransferError(f"imagem inválida na resposta: {exc}") from exc
+
+
+def _comando_tela(conn: Connection, resto: str, config: ControllerConfig) -> str:
+    """`tela [arquivo]`: captura a tela do agente e grava o JPEG. Sem arquivo, grava na
+    pasta de downloads da configuração, com o nome tela.jpg.
+    """
+    try:
+        args = separar_argumentos(resto)
+    except ValueError as exc:
+        return f"argumentos inválidos: {exc}"
+    if len(args) > 1:
+        return "uso: tela [arquivo.jpg]"
+    resultado = _resultado(conn.request(Acao.SCREENSHOT, {}))
+    dados = decodificar_captura(resultado)
+    if args:
+        destino = Path(args[0])
+    else:
+        pasta = Path(config.pasta_downloads)
+        pasta.mkdir(parents=True, exist_ok=True)
+        destino = pasta / "tela.jpg"
+    destino.write_bytes(dados)
+    return (
+        f"tela salva em {destino} ({resultado['largura']}x{resultado['altura']}, "
+        f"original {resultado['largura_original']}x{resultado['altura_original']}, {_tamanho(len(dados))})"
+    )
+
+
 def _comando_entrada(conn: Connection, cmd: str, resto: str) -> str:
     """Traduz os comandos de mouse e teclado da CLI em pedidos ao agente.
 
@@ -298,6 +339,8 @@ def executar(
         return formatar_ps(_resultado(conn.request(Acao.PS, args_ps)))
     if cmd == "kill":
         return _comando_kill(conn, resto, confirmar)
+    if cmd == "tela":
+        return _comando_tela(conn, resto, config)
     if cmd in ("mouse", "click", "scroll", "digitar", "combo"):
         return _comando_entrada(conn, cmd, resto)
     return f"comando desconhecido: {cmd} (digite 'ajuda')"

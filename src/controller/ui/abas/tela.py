@@ -1,30 +1,33 @@
-"""Tela remota: por enquanto o painel de mouse e teclado (RF6 a RF8).
+"""Tela remota: a imagem da tela do agente (RF9/RF10) e o painel de mouse e teclado (RF6 a RF8).
 
-A captura de tela (RF9/RF10) ainda não existe no agente, e a aba avisa disso. A entrada é
-enviada só por ação explícita nos controles desta janela: não há captura do teclado nem do
-mouse do operador (ver DT-02). No registro da aba, o texto digitado aparece só como
-contagem de caracteres (Seção 3).
+A imagem vem por pedidos do operador: um clique em Atualizar, ou, com "Ao vivo", um pedido
+novo assim que o anterior termina, no máximo uma vez a cada INTERVALO_AO_VIVO_MS. Nada é
+gravado em disco. A entrada é enviada só por ação explícita nos controles desta janela: não
+há captura do teclado nem do mouse do operador (ver DT-02). No registro da aba, o texto
+digitado aparece só como contagem de caracteres (Seção 3).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QThreadPool, QTimer, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QSpinBox, QVBoxLayout,
+    QPushButton, QSizePolicy, QSpinBox, QVBoxLayout,
 )
 
-from controller.controller import _resultado
+from controller.controller import _resultado, decodificar_captura
 from controller.ui.abas.base import Aba, cartao
 from controller.ui.estilo import fonte_dados
 from shared.protocol import Acao
 
-SEM_CAPTURA = (
-    "Captura de tela indisponível neste agente. Use o painel abaixo para controlar o mouse "
-    "e o teclado e acompanhe o resultado na tela da máquina do agente."
-)
+TEXTO_SEM_IMAGEM = "Clique em Atualizar para ver a tela do agente."
+SEM_CAPTURA_NO_AGENTE = "Este agente não tem captura de tela (ele precisa estar com a janela do indicador aberta)."
+INTERVALO_AO_VIVO_MS = 700  # cerca de 1,4 quadro por segundo: leve para a rede e para o log
+LARGURA_PEDIDA = 960
+QUALIDADE_PEDIDA = 55
 COMBINACOES = ("ctrl c", "ctrl v", "ctrl a", "alt tab", "enter", "esc", "tab", "win")
 LINHAS_DE_ROLAGEM = 3
 
@@ -54,7 +57,27 @@ class TelaRemota(Aba):
         self._fila = QThreadPool(self)
         self._fila.setMaxThreadCount(1)
 
-        aviso = QLabel(SEM_CAPTURA, objectName="erro", wordWrap=True)
+        self._pixmap: QPixmap | None = None
+        self._pedindo = False  # há um pedido de imagem em andamento
+        self._relogio = QTimer(self)
+        self._relogio.setInterval(INTERVALO_AO_VIVO_MS)
+        self._relogio.timeout.connect(self._quadro_ao_vivo)
+
+        visor, dentro_visor = cartao("Tela do agente")
+        self.imagem = QLabel(TEXTO_SEM_IMAGEM, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.imagem.setMinimumSize(320, 200)
+        self.imagem.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        dentro_visor.addWidget(self.imagem, 1)
+        self.botao_atualizar = self._botao("Atualizar", self.atualizar_tela, principal=True)
+        self.caixa_ao_vivo = QCheckBox("Ao vivo")
+        self.caixa_ao_vivo.toggled.connect(self._alternar_ao_vivo)
+        self.acoes.append(self.caixa_ao_vivo)
+        self.rotulo_tela = QLabel("", objectName="fraco")
+        barra = QHBoxLayout()
+        barra.addWidget(self.botao_atualizar)
+        barra.addWidget(self.caixa_ao_vivo)
+        barra.addWidget(self.rotulo_tela, 1)
+        dentro_visor.addLayout(barra)
 
         mouse, dentro_mouse = cartao("Mouse")
         self.campo_x = QSpinBox(minimum=-32768, maximum=32767, prefix="x ")
@@ -125,7 +148,7 @@ class TelaRemota(Aba):
         cartoes.addWidget(mouse, 1)
         cartoes.addWidget(teclado, 1)
         layout = QVBoxLayout(self)
-        layout.addWidget(aviso)
+        layout.addWidget(visor, 3)
         layout.addLayout(cartoes)
         layout.addWidget(enviado, 1)
 
@@ -135,6 +158,84 @@ class TelaRemota(Aba):
         botao.clicked.connect(lambda _=False: acao())
         self.acoes.append(botao)
         return botao
+
+    def ao_mudar_agente(self) -> None:
+        """Perdeu a conexão ou trocou de agente: para o modo ao vivo e limpa a imagem."""
+        if not self.conectado:
+            self.caixa_ao_vivo.setChecked(False)
+        self._pixmap = None
+        self.imagem.setPixmap(QPixmap())
+        self.imagem.setText(TEXTO_SEM_IMAGEM)
+        self.rotulo_tela.clear()
+
+    def atualizar_tela(self) -> None:
+        """Pede uma captura nova da tela do agente. Ignora o pedido se outro está em curso."""
+        if not self.conectado or self._pedindo:
+            return
+        self._pedindo = True
+        self.pedir(
+            Acao.SCREENSHOT,
+            {"largura_max": LARGURA_PEDIDA, "qualidade": QUALIDADE_PEDIDA},
+            self._tela_recebida,
+            self._tela_falhou,
+            timeout=10.0,
+        )
+
+    def _quadro_ao_vivo(self) -> None:
+        """Um passo do modo ao vivo: pede o próximo quadro se o anterior já chegou."""
+        self.atualizar_tela()
+
+    def _alternar_ao_vivo(self, ligado: bool) -> None:
+        """Liga ou desliga os pedidos periódicos. Ao ligar, já pede o primeiro quadro."""
+        if ligado:
+            self._relogio.start()
+            self.atualizar_tela()
+        else:
+            self._relogio.stop()
+
+    def _tela_recebida(self, nome: str, resultado: dict[str, Any]) -> None:
+        """Mostra a imagem recebida, a menos que o operador já tenha trocado de agente."""
+        self._pedindo = False
+        if self.agente is None or nome != self.agente.nome:
+            return
+        pixmap = QPixmap()
+        try:
+            dados = decodificar_captura(resultado)
+        except Exception as exc:
+            self._tela_falhou(nome, str(exc))
+            return
+        if not pixmap.loadFromData(dados, "JPEG"):
+            self._tela_falhou(nome, "a imagem recebida não pôde ser lida")
+            return
+        self._pixmap = pixmap
+        self._ajustar_imagem()
+        self.rotulo_tela.setText(
+            f"{resultado['largura_original']}x{resultado['altura_original']} "
+            f"(mostrando {resultado['largura']}x{resultado['altura']})"
+        )
+
+    def _tela_falhou(self, nome: str, erro: str) -> None:
+        """Mostra o motivo da falha e desliga o modo ao vivo, para não repetir o erro."""
+        self._pedindo = False
+        self.caixa_ao_vivo.setChecked(False)
+        self._pixmap = None
+        self.imagem.setPixmap(QPixmap())
+        self.imagem.setText(SEM_CAPTURA_NO_AGENTE if "desconhecida" in erro else f"{nome}: {erro}")
+
+    def _ajustar_imagem(self) -> None:
+        """Redimensiona a imagem para caber na área, mantendo a proporção."""
+        if self._pixmap is None:
+            return
+        self.imagem.setPixmap(
+            self._pixmap.scaled(
+                self.imagem.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+            )
+        )
+
+    def resizeEvent(self, evento) -> None:
+        """Reajusta a imagem quando a janela muda de tamanho."""
+        super().resizeEvent(evento)
+        self._ajustar_imagem()
 
     def mover(self, absoluto: bool) -> None:
         """Move o cursor do agente para (x, y) ou desloca por (x, y)."""

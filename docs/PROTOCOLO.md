@@ -240,7 +240,7 @@ Prazos do lado do controlador (configuráveis): conexão 5 s, requisição 30 s,
 | `PS` | controlador | RF11 | lista processos |
 | `KILL` | controlador | RF11 | encerra um processo |
 | `BYE` | os dois | RF1 | encerra a sessão (controlador) ou recusa a conexão (agente) |
-| `SCREENSHOT` | — | RF9 | **nome reservado, não implementado** |
+| `SCREENSHOT` | controlador | RF9, RF10 | captura a tela e devolve um JPEG |
 
 Argumentos são conferidos no agente (tipo e faixa). Números inteiros não aceitam booleano, texto
 nem fração.
@@ -430,7 +430,35 @@ processo não saiu em 3 s. No Windows as duas formas usam `TerminateProcess`.
 São recusados os PIDs 0, 1 e 4, o próprio agente e os processos que o iniciaram. A recusa evita
 acidentes; não é uma barreira de segurança, já que o `EXEC` roda comandos livremente.
 
-### 6.10 BYE
+### 6.10 SCREENSHOT
+
+Só existe se o agente tem o indicador visível e há tela para ler. Caso contrário a resposta é
+`ação desconhecida`.
+
+Argumentos (todos opcionais, conferidos antes de capturar):
+
+| Campo | Tipo | Faixa | Padrão | Descrição |
+|---|---|---|---|---|
+| `monitor` | inteiro | 1 a 16 | 1 | monitor a capturar (1 é o principal) |
+| `largura_max` | inteiro | 160 a 3840 | 1280 | a imagem só é reduzida até essa largura, nunca ampliada |
+| `qualidade` | inteiro | 10 a 95 | 60 | qualidade do JPEG |
+
+Resultado:
+
+| Campo | Descrição |
+|---|---|
+| `formato` | sempre `"jpeg"` |
+| `largura`, `altura` | tamanho da imagem enviada |
+| `largura_original`, `altura_original` | tamanho real do monitor |
+| `monitor` | monitor capturado |
+| `dados` | o JPEG em base64 |
+
+Um monitor que não existe vira resposta de erro e a sessão continua. A imagem **não é gravada em
+disco** no agente, e cada pedido aparece no log (`SCREENSHOT`, com os argumentos). O "ao vivo"
+(RF10) é o controlador repetindo o pedido, sempre um de cada vez; não há fluxo de vídeo.
+A resposta cabe com folga no limite de 16 MiB.
+
+### 6.11 BYE
 
 Enviado pelo controlador, sem argumentos. Resposta `{"encerrando": true}`, e o agente fecha a
 sessão. Enviado pelo agente, é o evento de recusa da [seção 4.3](#43-agente-ocupado).
@@ -443,7 +471,7 @@ Um erro em um comando vira uma resposta `status: "erro"` e **a sessão continua*
 |---|---|---|
 | argumento inválido ou falha esperada | `Tipo: mensagem` | `ValueError: 'cmd' deve ser um texto não vazio` |
 | sistema de arquivos | `Tipo: mensagem` | `FileExistsError: novo.txt já existe (envie sobrescrever=true)` |
-| ação sem tratador | texto | `ação desconhecida: SCREENSHOT` |
+| ação sem tratador | texto | `ação desconhecida: KEY` (ex.: agente sem indicador visível) |
 | mensagem que não é `comando` | texto | `o agente só aceita mensagens do tipo 'comando'` |
 | fila cheia | texto | `agente ocupado: muitas requisições pendentes` |
 | resposta maior que 16 MiB | texto | `mensagem de N bytes excede o limite de 16777216` |

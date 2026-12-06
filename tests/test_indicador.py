@@ -4,6 +4,7 @@ Rodar: PYTHONPATH=src python -m unittest discover -s tests
 """
 
 import os
+import sys
 import threading
 import time
 import unittest
@@ -97,6 +98,10 @@ class IdentidadeNaJanelaTests(JanelaCase):
             self.assertIn(trecho, texto)
         self.assertIn(self.FP, "".join(texto.split()))  # inteira: só quebras de linha foram acrescentadas
 
+    @unittest.skipIf(
+        sys.platform == "win32" and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
+        "no Windows o Qt offscreen não carrega fontes e mede a linha errado; com a plataforma real cabe",
+    )
     def test_a_impressao_digital_cabe_inteira_na_janela(self):
         # Regressão: aparecia cortada na borda, e o operador confirmaria só o começo dela.
         fp = "SHA256:" + ":".join(["3D", "52", "2B", "7F"] * 8)
