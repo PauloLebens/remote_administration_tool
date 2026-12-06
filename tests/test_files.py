@@ -12,7 +12,7 @@ from pathlib import Path
 from agent.handlers.files_handler import FileHandlers
 from agent.server import AgentServer
 from controller.connection import Connection
-from controller.controller import executar
+from controller.controller import executar, separar_argumentos
 from shared.config import AgentConfig, ControllerConfig
 from controller.transfer import IntegrityError, TransferError, download, upload
 from shared.protocol import CHUNK_SIZE, Acao, make_command
@@ -401,12 +401,36 @@ class ViaRede(unittest.TestCase):
             os.chdir("/")
 
 
+    def test_cli_aceita_o_caminho_do_sistema_sem_aspas(self):
+        origem = self.local / "origem.txt"  # no Windows, com barras invertidas
+        origem.write_bytes(b"conteudo")
+        destino = self.local / "volta.txt"
+        self.assertIn("conferido", executar(self.conn, f"put {origem} {self.agente / 'la.txt'}"))
+        self.assertIn("conferido", executar(self.conn, f"get {self.agente / 'la.txt'} {destino}"))
+        self.assertEqual(destino.read_bytes(), b"conteudo")
+
     def test_get_sem_destino_usa_a_pasta_de_downloads_da_config(self):
         (self.agente / "oi.txt").write_bytes(b"ola")
         pasta = self.local / "baixados" / "fundo"  # ainda não existe: deve ser criada
         cfg = ControllerConfig(pasta_downloads=str(pasta))
         self.assertIn("conferido", executar(self.conn, "get oi.txt", config=cfg))
         self.assertEqual((pasta / "oi.txt").read_bytes(), b"ola")
+
+
+class ArgumentosDaCliTests(unittest.TestCase):
+    def test_barra_invertida_e_literal(self):
+        self.assertEqual(separar_argumentos(r"C:\temp\a.txt b.txt"), [r"C:\temp\a.txt", "b.txt"])
+
+    def test_aspas_juntam_um_caminho_com_espacos(self):
+        self.assertEqual(
+            separar_argumentos(r'"C:\minha pasta\a.txt" \\servidor\x'),
+            [r"C:\minha pasta\a.txt", r"\\servidor\x"],
+        )
+        self.assertEqual(separar_argumentos("'a b' # c"), ["a b", "#", "c"])
+
+    def test_aspas_sem_fechar_sao_erro(self):
+        with self.assertRaises(ValueError):
+            separar_argumentos('"sem fim')
 
 
 class RequestTests(unittest.TestCase):
