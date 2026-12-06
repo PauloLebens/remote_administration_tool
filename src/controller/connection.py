@@ -17,6 +17,7 @@ import queue
 import socket
 import ssl
 import threading
+import time
 from typing import Any
 
 from controller.confianca import Verificador
@@ -32,9 +33,17 @@ from shared.tls import contexto_cliente, fingerprint_do_par
 # Evento local (não vem do agente) colocado em `incoming` quando a conexão acaba.
 EVENTO_DESCONECTADO = "DESCONECTADO"
 
+# Conferência de identidade mais demorada que isto envolveu uma pessoa, e o prazo de
+# autenticação do agente pode ter vencido enquanto ela comparava a impressão digital.
+CONFERENCIA_DEMORADA = 1.0
+
 
 class AuthError(ConnectionError):
     """O agente recusou as credenciais ou não seguiu o handshake."""
+
+
+class HandshakeInterrompido(AuthError):
+    """A conexão acabou no meio da autenticação, sem o agente dizer por quê."""
 
 
 class AgenteOcupado(ConnectionError):
@@ -75,6 +84,7 @@ class Connection:
         self._outgoing: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._sock: socket.socket | None = None
         self.fingerprint: str | None = None  # a identidade do agente, depois de aceita
+        self._conferencia = 0.0  # segundos gastos conferindo a identidade na última tentativa
         self.endereco_local: str | None = None  # o "ip:porta" que o agente mostra na janela
         self._threads: list[threading.Thread] = []
         self._closed = threading.Event()
@@ -90,16 +100,20 @@ class Connection:
 
     def connect(self, timeout: float | None = None) -> None:
         """Conecta e autentica (levanta OSError, AuthError ou AgenteOcupado se falhar) e inicia
-        as threads. Sem `timeout`, vale `timeout_conexao` da configuração."""
+        as threads. Sem `timeout`, vale `timeout_conexao` da configuração.
+
+        Se a conferência da identidade demorou e a autenticação caiu em seguida, tenta mais
+        uma vez: a identidade já foi aceita, então a segunda tentativa não espera por ninguém.
+        """
         timeout = self.config.timeout_conexao if timeout is None else timeout
         self.log.info("conectando a %s:%d", self.host, self.port)
-        sock = socket.create_connection((self.host, self.port), timeout=timeout)
         try:
-            sock = self._negociar_tls(sock)
-            self._authenticate(sock)
-        except BaseException:
-            sock.close()
-            raise
+            sock = self._abrir(timeout)
+        except HandshakeInterrompido:
+            if self._conferencia < CONFERENCIA_DEMORADA:
+                raise
+            self.log.warning("o prazo do agente venceu durante a conferência; conectando de novo")
+            sock = self._abrir(timeout)
         sock.settimeout(None)
         self._sock = sock
         self._threads = [
@@ -109,6 +123,17 @@ class Connection:
         for t in self._threads:
             t.start()
         self.log.info("conectado a %s:%d", self.host, self.port)
+
+    def _abrir(self, timeout: float) -> ssl.SSLSocket:
+        """Uma tentativa completa: TCP, TLS, identidade e autenticação."""
+        sock = socket.create_connection((self.host, self.port), timeout=timeout)
+        try:
+            sock = self._negociar_tls(sock)
+            self._authenticate(sock)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
 
     def _negociar_tls(self, sock: socket.socket) -> ssl.SSLSocket:
         """Cifra a conexão (TLS 1.3) e confere a identidade do agente ANTES de qualquer outra
@@ -123,7 +148,9 @@ class Connection:
             raise ConnectionError(f"falha no handshake TLS com {self.host}:{self.port}: {exc}") from exc
         try:
             fingerprint = fingerprint_do_par(cifrado)
+            inicio = time.monotonic()
             self._verificador.verificar(self.host, self.port, fingerprint)
+            self._conferencia = time.monotonic() - inicio
         except BaseException:
             cifrado.close()
             raise
@@ -144,9 +171,10 @@ class Connection:
                 motivo = (desafio.get("args") or {}).get("motivo", "sem motivo informado")
                 self.log.error("conexão recusada pelo agente: %s", motivo)
                 raise AgenteOcupado(f"conexão recusada pelo agente: {motivo}")
+            if desafio is None:
+                raise HandshakeInterrompido("o agente encerrou a conexão antes do desafio")
             if (
-                not desafio
-                or desafio.get("tipo") != Tipo.EVENTO
+                desafio.get("tipo") != Tipo.EVENTO
                 or desafio.get("acao") != Acao.DESAFIO
                 or not isinstance((desafio.get("args") or {}).get("nonce"), str)
             ):
@@ -156,8 +184,15 @@ class Connection:
             resp = recv_msg(sock)
         except socket.timeout as exc:
             raise AuthError("tempo esgotado no handshake") from exc
-        if resp is None or resp.get("status") != Status.OK:
-            motivo = (resp or {}).get("erro", "conexão encerrada pelo agente")
+        except (AuthError, AgenteOcupado):  # já dizem o motivo
+            raise
+        except OSError as exc:  # o agente fechou enquanto líamos ou escrevíamos
+            raise HandshakeInterrompido(f"conexão perdida no handshake: {exc}") from exc
+        if resp is None:
+            self.log.error("autenticação interrompida: conexão encerrada pelo agente")
+            raise HandshakeInterrompido("autenticação recusada: conexão encerrada pelo agente")
+        if resp.get("status") != Status.OK:
+            motivo = resp.get("erro", "motivo não informado")
             self.log.error("autenticação recusada: %s", motivo)
             raise AuthError(f"autenticação recusada: {motivo}")
         self.log.info("autenticado em %s:%d", self.host, self.port)

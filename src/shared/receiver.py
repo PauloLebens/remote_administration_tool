@@ -1,11 +1,16 @@
 """Recebimento de mensagens enquadradas (ver sender.py)."""
 
 import json
+import re
 import socket
 import struct
 from typing import Any
 
 from shared.protocol import HEADER_SIZE, MAX_MESSAGE_SIZE, ProtocolError
+
+
+# um \uD800 a \uDFFF sozinho no JSON vira um texto que não pode ser regravado em UTF-8
+_ESCAPE_SUBSTITUTO = re.compile(rb"\\u[dD][89a-fA-F]")
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes | None:
@@ -59,6 +64,10 @@ def recv_msg(sock: socket.socket) -> dict[str, Any] | None:
 
     try:
         msg = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if _ESCAPE_SUBSTITUTO.search(body):  # raro: só então vale conferir a mensagem toda
+            json.dumps(msg, ensure_ascii=False).encode("utf-8")
+    except RecursionError:
+        raise ProtocolError("corpo inválido: JSON aninhado demais") from None
+    except ValueError as exc:  # JSON, UTF-8 ou número grande demais
         raise ProtocolError(f"corpo inválido: {exc}") from exc
     return msg

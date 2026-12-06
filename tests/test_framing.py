@@ -51,6 +51,29 @@ class FramingTests(unittest.TestCase):
             with self.assertRaises(ProtocolError):
                 recv_msg(FakeSock(struct.pack("!I", len(corpo)) + corpo))
 
+    def test_corpos_que_o_json_nao_aguenta(self):
+        corpos = (
+            b"[" * 200_000,  # aninhamento fundo demais
+            b"1" * 10_000,  # inteiro com mais dígitos do que o Python converte
+            b'{"id":"\\ud800","tipo":"comando","acao":"ECHO"}',  # texto que não vira UTF-8
+        )
+        for corpo in corpos:
+            with self.subTest(corpo=corpo[:40]), self.assertRaises(ProtocolError):
+                recv_msg(FakeSock(struct.pack("!I", len(corpo)) + corpo, step=1_000_000))
+
+    def test_escape_valido_continua_aceito(self):
+        corpo = b'{"x":"\\u00e1 \\ud83d\\ude00"}'
+        self.assertEqual(recv_msg(FakeSock(struct.pack("!I", len(corpo)) + corpo, step=1000))["x"], "á 😀")
+
+    def test_tipo_que_nao_e_texto(self):
+        for tipo in ([], {}, 1, None):
+            with self.subTest(tipo=tipo), self.assertRaises(ProtocolError):
+                validate({"id": "1", "tipo": tipo, "acao": "AUTH"})
+
+    def test_encode_recusa_texto_que_nao_vira_utf8(self):
+        with self.assertRaises(ProtocolError):
+            encode_frame({"x": "\ud800"})
+
     def test_encode_recusa_mensagem_gigante(self):
         with self.assertRaises(ProtocolError):
             encode_frame({"x": "a" * (MAX_MESSAGE_SIZE + 1)})

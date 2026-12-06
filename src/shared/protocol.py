@@ -132,7 +132,8 @@ def validate(msg: Any) -> dict[str, Any]:
         raise ProtocolError("a mensagem deve ser um objeto JSON")
     if not isinstance(msg.get("id"), str) or not msg["id"]:
         raise ProtocolError("campo 'id' ausente ou inválido")
-    if msg.get("tipo") not in Tipo.TODOS:
+    # o tipo é conferido antes: testar uma lista contra o conjunto levantaria TypeError
+    if not isinstance(msg.get("tipo"), str) or msg["tipo"] not in Tipo.TODOS:
         raise ProtocolError("campo 'tipo' ausente ou inválido")
     if not isinstance(msg.get("acao"), str) or not msg["acao"]:
         raise ProtocolError("campo 'acao' ausente ou inválido")

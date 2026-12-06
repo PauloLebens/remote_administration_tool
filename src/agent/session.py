@@ -150,6 +150,8 @@ class Session:
                 self.log.info("sessão com %s fechada localmente", self.origem)
             else:
                 self.log.warning("conexão com %s interrompida: %s", self.origem, exc)
+        except Exception:  # rede de segurança: a falha fica no log e só esta conexão cai
+            self.log.exception("falha inesperada na sessão com %s", self.origem)
         finally:
             self.close()
             for fila in filas:

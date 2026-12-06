@@ -49,6 +49,18 @@ Vários agentes (os comandos acima valem para o agente selecionado, mostrado no 
   sair                       encerra todas as conexões"""
 
 
+def separar_argumentos(texto: str) -> list[str]:
+    """Separa os argumentos de um comando como o shell, com aspas para juntar espaços, mas
+    com a barra invertida literal: nos caminhos do Windows ela é separador, e não escape.
+    Levanta ValueError se faltar fechar uma aspa.
+    """
+    analisador = shlex.shlex(texto, posix=True)
+    analisador.whitespace_split = True
+    analisador.commenters = ""
+    analisador.escape = ""
+    return list(analisador)
+
+
 def _tamanho(n: float) -> str:
     """Formata uma quantidade de bytes de forma legível (ex.: 195.3 KB)."""
     for unidade in ("B", "KB", "MB", "GB"):
@@ -184,7 +196,7 @@ def _comando_entrada(conn: Connection, cmd: str, resto: str) -> str:
     Erros do agente (tecla desconhecida, agente sem entrada...) viram TransferError.
     """
     try:
-        partes = shlex.split(resto) if cmd != "digitar" else []
+        partes = separar_argumentos(resto) if cmd != "digitar" else []
     except ValueError as exc:
         return f"argumentos inválidos: {exc}"
 
@@ -265,7 +277,7 @@ def executar(
         return formatar_ls(_resultado(conn.request(Acao.LS, {"caminho": resto.strip() or "."})))
     if cmd in ("get", "put"):
         try:
-            args = shlex.split(resto)
+            args = separar_argumentos(resto)
         except ValueError as exc:
             return f"argumentos inválidos: {exc}"
         if not 1 <= len(args) <= 2:
