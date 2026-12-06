@@ -275,6 +275,8 @@ DIVIDA_TECNICA.md                   itens conhecidos para depois
   interativo).
 - [`docs/PROTOCOLO.md`](docs/PROTOCOLO.md): especificação do protocolo (ações, mensagens e
   handshake).
+- [`docs/RELATORIO_TECNICO.md`](docs/RELATORIO_TECNICO.md): relatório técnico (arquitetura,
+  decisões de projeto, ligação com conceitos de SO e análise ética/legal).
 - [`docs/ROTEIRO_DE_TESTE.md`](docs/ROTEIRO_DE_TESTE.md): roteiro usado na demonstração.
 - Enunciado: `Trabalho_Final_Administracao_Remota_Sockets.pdf`.
 
