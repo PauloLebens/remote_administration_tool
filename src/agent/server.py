@@ -12,8 +12,10 @@ from agent.handlers.exec_handler import ExecHandler
 from agent.handlers.files_handler import FileHandlers
 from agent.handlers.input_handler import InputHandlers
 from agent.handlers.process_handler import ProcessHandlers
+from agent.handlers.screen_handler import ScreenHandlers
 from agent.handlers.sysinfo_handler import handle_sysinfo
 from agent.session import Handler, Observador, Session
+from agent.so.captura import CapturaBackend
 from agent.so.entrada import InputBackend
 from shared.config import AgentConfig
 from shared.protocol import Acao, make_event
@@ -25,11 +27,16 @@ CONEXOES_PENDENTES_MAX = 8  # conexões ainda sem vaga; limita as threads que um
 PRAZO_DE_ENCERRAMENTO = 2.5  # quanto serve_forever espera as conexões depois do stop()
 
 
-def default_handlers(config: AgentConfig, entrada: InputBackend | None = None) -> dict[str, Handler]:
+def default_handlers(
+    config: AgentConfig,
+    entrada: InputBackend | None = None,
+    captura: CapturaBackend | None = None,
+) -> dict[str, Handler]:
     """Tratadores disponíveis, já com os limites da configuração. Cada etapa nova registra
     suas ações aqui.
 
-    Mouse e teclado só são registrados se houver um `entrada` (backend de injeção).
+    Mouse e teclado só são registrados se houver um `entrada` (backend de injeção), e a
+    captura de tela só se houver uma `captura`.
     """
     handlers: dict[str, Handler] = {
         Acao.ECHO: lambda msg: {"eco": msg.get("args", {})},
@@ -40,6 +47,8 @@ def default_handlers(config: AgentConfig, entrada: InputBackend | None = None) -
     ProcessHandlers().registrar(handlers)
     if entrada is not None:
         InputHandlers(entrada).registrar(handlers)
+    if captura is not None:
+        ScreenHandlers(captura).registrar(handlers)
     return handlers
 
 
@@ -63,6 +72,7 @@ class AgentServer:
         log: logging.Logger | None = None,
         observador: Observador | None = None,
         entrada: InputBackend | None = None,
+        captura: CapturaBackend | None = None,
     ) -> None:
         """`secret` é obrigatório: sem autenticação o agente não sobe, e ele não faz parte da
         configuração (nunca fica em arquivo). `contexto_tls` também é obrigatório: o canal é
@@ -71,7 +81,8 @@ class AgentServer:
 
         `observador` é o indicador visível. `entrada` é o backend de mouse e teclado, e só
         vale junto com o `observador`: a entrada remota existe somente dentro de uma sessão
-        visível (Seção 3). Sem indicador, MOUSE_* e KEY nem são registrados.
+        visível (Seção 3). Sem indicador, MOUSE_* e KEY nem são registrados. O mesmo vale para
+        `captura`, o backend de captura de tela: SCREENSHOT só existe com o indicador visível.
         """
         if not secret:  # sem autenticação o agente não sobe
             raise ValueError("o agente exige um segredo compartilhado")
@@ -84,7 +95,11 @@ class AgentServer:
         self.observador = observador
         self.handlers = (
             handlers if handlers is not None
-            else default_handlers(config, entrada if observador is not None else None)
+            else default_handlers(
+                config,
+                entrada if observador is not None else None,
+                captura if observador is not None else None,
+            )
         )
         self.log = log or logging.getLogger("agente")
         self._listener: socket.socket | None = None
