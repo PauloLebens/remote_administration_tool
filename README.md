@@ -266,7 +266,9 @@ DIVIDA_TECNICA.md                   itens conhecidos para depois
 - **`ps` demora alguns segundos** no Windows com centenas de processos abertos, e o campo
   `estado` vem vazio.
 - **macOS e Linux**: não verificados nesta versão. No macOS o controle de mouse e teclado exige
-  conceder **Acessibilidade** ao Terminal ou ao Python, e a porta 5000 costuma estar ocupada pelo
+  conceder **Acessibilidade** ao Terminal ou ao Python. Lá, copiar, colar e selecionar tudo usam
+  Command: a aba **Tela remota** troca sozinha os botões para `cmd+c`, `cmd+v` e `cmd+a`, e no
+  console vale `combo cmd c`. A porta 5000 costuma estar ocupada pelo
   AirPlay (por isso o padrão é 5055).
 
 ## Outros documentos

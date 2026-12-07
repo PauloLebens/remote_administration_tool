@@ -79,7 +79,7 @@ Marcar cada linha no ensaio. "Console" é o `iniciar_controlador.bat`.
 | F14 | `kill <pid do agente>` e responder `s` | o agente recusa: "é o próprio agente ou quem o iniciou" | ☐ |
 | F14b | `tela`; depois `tela C:/demo/captura.jpg` | `tela salva em …` com o tamanho; abrir o JPEG e conferir que é a tela de A | ☐ |
 | F15 | `mouse 400 400`, `mouse rel 50 0`, `click`, `scroll -3` | cursor e rolagem em A | ☐ |
-| F16 | `digitar ola` e `combo ctrl a`, com o Bloco de Notas em foco | texto digitado e selecionado | ☐ |
+| F16 | `digitar ola` e `combo ctrl a`, com o Bloco de Notas em foco (em um agente macOS, `combo cmd a`) | texto digitado e selecionado | ☐ |
 | F17 | `conectar 127.0.0.1 5056`, `agentes`, `todos info`, `usar <nome>`, `desconectar <nome>` | dois agentes, respostas identificadas | ☐ |
 
 ### Segurança e transparência

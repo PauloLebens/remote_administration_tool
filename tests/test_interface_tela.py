@@ -9,7 +9,9 @@ from test_input import FalsoBackend, FalsoObservador
 from test_interface import SEM_QT, InterfaceCase, bombear
 
 if not SEM_QT:
-    from controller.ui.abas.tela import SEM_CAPTURA_NO_AGENTE, TEXTO_SEM_IMAGEM, TelaRemota, descrever_entrada
+    from controller.ui.abas.tela import (
+        SEM_CAPTURA_NO_AGENTE, TEXTO_SEM_IMAGEM, TelaRemota, descrever_entrada, teclas_do_botao,
+    )
 
 
 class TelaCase(InterfaceCase):
@@ -84,6 +86,19 @@ class TelaTests(TelaCase):
         self.assertFalse(self.tela.caixa_ao_vivo.isChecked())
         self.assertFalse(self.tela._relogio.isActive())
 
+    def test_o_sistema_do_agente_chega_pelo_sysinfo(self):
+        self.assertTrue(bombear(lambda: bool(self.tela._sistemas)), "o sistema do agente não chegou")
+
+    def test_no_mac_os_atalhos_de_edicao_enviam_command(self):
+        nome = self.tela.agente.nome
+        self.tela._sistemas[nome] = "Darwin"
+        self.tela._rotular_atalhos()
+        self.assertEqual(self.tela.botoes_combo["ctrl c"].text(), "cmd+c")
+        self.assertEqual(self.tela.botoes_combo["alt tab"].text(), "alt+tab")
+        self.tela.botoes_combo["ctrl a"].click()
+        self.esperar_entradas(1)
+        self.assertEqual(self.be.chamadas, [("combo", ("cmd", "a"))])
+
     def test_desconectado_nada_e_enviado(self):
         self.server.stop()
         self.assertTrue(bombear(lambda: not self.tela.botao_clicar.isEnabled()))
@@ -126,6 +141,16 @@ class ImagemTests(TelaCase):
         self.assertTrue(bombear(lambda: not self.tela.caixa_ao_vivo.isChecked()), "o ao vivo não parou")
         self.assertTrue(bombear(lambda: self.tela._pixmap is None))
         self.assertEqual(self.tela.imagem.text(), TEXTO_SEM_IMAGEM)
+
+
+@unittest.skipIf(SEM_QT, SEM_QT or "")
+class TeclasDoBotaoTests(unittest.TestCase):
+    def test_so_o_macos_troca_ctrl_por_command(self):
+        for combinacao in ("ctrl c", "ctrl v", "ctrl a"):
+            self.assertEqual(teclas_do_botao(combinacao, "Darwin"), combinacao.replace("ctrl", "cmd"))
+            for sistema in ("Windows", "Linux", None):
+                self.assertEqual(teclas_do_botao(combinacao, sistema), combinacao)
+        self.assertEqual(teclas_do_botao("alt tab", "Darwin"), "alt tab")  # só edição muda
 
 
 @unittest.skipIf(SEM_QT, SEM_QT or "")
