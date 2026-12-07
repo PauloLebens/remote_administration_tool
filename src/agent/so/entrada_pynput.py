@@ -11,8 +11,14 @@ gráfico a importação falha.
 from __future__ import annotations
 
 import sys
+import time
 
 from agent.so.entrada import BOTOES, TECLAS_NOMEADAS, EntradaIndisponivel
+
+# Pausa entre os eventos de uma combinação. Sem ela, o SendInput entrega Ctrl, C e as
+# liberações no mesmo instante, e vários programas (editores novos, navegadores) não chegam a
+# reconhecer o atalho: Ctrl+C, Ctrl+V e Ctrl+A eram ignorados.
+ATRASO_TECLAS = 0.03
 
 
 def diagnostico() -> str | None:
@@ -113,6 +119,8 @@ class PynputBackend:
             for tecla in resolvidas:
                 self._teclado.press(tecla)
                 apertadas.append(tecla)
+                time.sleep(ATRASO_TECLAS)
         finally:
             for tecla in reversed(apertadas):
                 self._teclado.release(tecla)
+                time.sleep(ATRASO_TECLAS)
