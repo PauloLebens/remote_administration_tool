@@ -32,6 +32,15 @@ COMBINACOES = ("ctrl c", "ctrl v", "ctrl a", "alt tab", "enter", "esc", "tab", "
 LINHAS_DE_ROLAGEM = 3
 
 
+def teclas_do_botao(combinacao: str, sistema: str | None) -> str:
+    """As teclas que o botão realmente envia. No macOS, copiar, colar e selecionar tudo usam
+    Command (`cmd`) e não Control; nos demais sistemas o botão envia o que está escrito.
+    """
+    if sistema == "Darwin" and combinacao in ("ctrl c", "ctrl v", "ctrl a"):
+        return combinacao.replace("ctrl", "cmd")
+    return combinacao
+
+
 def descrever_entrada(acao: str, args: dict[str, Any]) -> str:
     """Uma entrada enviada em uma linha, sem revelar o texto digitado."""
     if acao == Acao.KEY:
@@ -59,6 +68,8 @@ class TelaRemota(Aba):
 
         self._pixmap: QPixmap | None = None
         self._pedindo = False  # há um pedido de imagem em andamento
+        self._sistemas: dict[str, str] = {}  # nome do agente -> sistema operacional dele
+        self._sistema_pedido: set[str] = set()  # agentes cujo sistema já foi pedido
         self._relogio = QTimer(self)
         self._relogio.setInterval(INTERVALO_AO_VIVO_MS)
         self._relogio.timeout.connect(self._quadro_ao_vivo)
@@ -124,7 +135,7 @@ class TelaRemota(Aba):
         self.botoes_combo = {}
         for indice, combinacao in enumerate(COMBINACOES):
             botao = self._botao(
-                combinacao.replace(" ", "+"), lambda c=combinacao: self.combinar(c.split())
+                combinacao.replace(" ", "+"), lambda c=combinacao: self.combinar(self._teclas(c))
             )
             self.botoes_combo[combinacao] = botao
             atalhos.addWidget(botao, indice // 4, indice % 4)
@@ -159,10 +170,29 @@ class TelaRemota(Aba):
         self.acoes.append(botao)
         return botao
 
+    def _teclas(self, combinacao: str) -> list[str]:
+        """As teclas do botão `combinacao` para o sistema do agente selecionado."""
+        sistema = self._sistemas.get(self.agente.nome) if self.agente else None
+        return teclas_do_botao(combinacao, sistema).split()
+
+    def _rotular_atalhos(self) -> None:
+        """Mostra nos botões as teclas que serão enviadas ao agente selecionado."""
+        for combinacao, botao in self.botoes_combo.items():
+            botao.setText("+".join(self._teclas(combinacao)))
+
+    def _sistema_recebido(self, nome: str, info: dict[str, Any]) -> None:
+        """Guarda o sistema do agente (do SYSINFO) e atualiza os botões de atalho."""
+        self._sistemas[nome] = str(info.get("sistema", ""))
+        self._rotular_atalhos()
+
     def ao_mudar_agente(self) -> None:
         """Perdeu a conexão ou trocou de agente: para o modo ao vivo e limpa a imagem."""
         if not self.conectado:
             self.caixa_ao_vivo.setChecked(False)
+        elif self.agente.nome not in self._sistemas and self.agente.nome not in self._sistema_pedido:
+            self._sistema_pedido.add(self.agente.nome)
+            self.pedir(Acao.SYSINFO, None, self._sistema_recebido, lambda nome, _erro: self._sistema_pedido.discard(nome))
+        self._rotular_atalhos()
         self._pixmap = None
         self.imagem.setPixmap(QPixmap())
         self.imagem.setText(TEXTO_SEM_IMAGEM)
@@ -218,6 +248,8 @@ class TelaRemota(Aba):
         """Mostra o motivo da falha e desliga o modo ao vivo, para não repetir o erro."""
         self._pedindo = False
         self.caixa_ao_vivo.setChecked(False)
+        if not self.conectado:  # a queda já limpou a imagem e tem aviso próprio
+            return
         self._pixmap = None
         self.imagem.setPixmap(QPixmap())
         self.imagem.setText(SEM_CAPTURA_NO_AGENTE if "desconhecida" in erro else f"{nome}: {erro}")
